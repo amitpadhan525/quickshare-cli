@@ -160,3 +160,21 @@ Description: Cross-platform Quick Share CLI for Linux and Windows 11
  Command-line Quick Share client compatible with Android phones and tablets,
  Windows 11 Quick Share, and Linux peers over local Wi-Fi/LAN.
 
+Package: quickshare-cli
+Version: 0.2.0-beta.2
+Architecture: amd64
+Maintainer: amitpadhan525 <amitpadhan525@gmail.com>
+Installed-Size: 11748
+Depends: libc6
+Filename: pool/main/q/quickshare-cli/quickshare-cli_0.2.0-beta.2_amd64.deb
+Size: 3704282
+MD5sum: 7ff1a25fd2aaf242a03a98e88bea8e3a
+SHA1: 5bc77ec779bd50cce0c931520b5f0a52ca108a02
+SHA256: 874c5bb566bae9c45e8e7343ed27a883437b7e8b6d023a256c516cbcce18ea33
+Section: net
+Priority: optional
+Homepage: https://github.com/amitpadhan525/quickshare-cli
+Description: Cross-platform Quick Share CLI for Linux and Windows 11
+ Command-line Quick Share client compatible with Android phones and tablets,
+ Windows 11 Quick Share, and Linux peers over local Wi-Fi/LAN.
+
