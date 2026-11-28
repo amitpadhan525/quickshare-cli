@@ -38,6 +38,10 @@ type ScannedPeer struct {
 	EndpointInfo *protocol.EndpointInfo
 	BTAddr       [6]byte
 	HasBTAddr    bool
+	BLEAddr      [6]byte
+	BLEAddrType  string
+	HasBLEAddr   bool
+	BLEPSM       uint16
 	BLEPath      string
 }
 
@@ -103,16 +107,24 @@ func StartFastInit(ctx context.Context) (func(), error) {
 // (extended broadcast when controller supports it + GATT Slot-0 header fallback)
 // so Samsung Share Sheets list this machine reliably alongside mDNS.
 func StartReceiverAdvert(ctx context.Context, endpointID string, info *protocol.EndpointInfo) (func(), error) {
+	stop, _, err := StartReceiverAdvertWithPSM(ctx, endpointID, info, 0)
+	return stop, err
+}
+
+// StartReceiverAdvertWithPSM publishes this device as a Quick Share 0xFEF3 BLE receiver
+// optionally advertising an LE CoC L2CAP PSM for offline connections, returning the cleanup
+// function and raw Slot-0 advertisement bytes.
+func StartReceiverAdvertWithPSM(ctx context.Context, endpointID string, info *protocol.EndpointInfo, psm uint16) (func(), []byte, error) {
 	conn, adapterPath, maxLen, err := findBluezAdapter()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	btMAC, _ := LocalAdapterMAC()
-	fullSD, err := ReceiverServiceDataWithMAC(endpointID, info, btMAC)
+	fullSD, err := ReceiverServiceDataWithPSM(endpointID, info, btMAC, psm)
 	if err != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, nil, err
 	}
 
 	id := advSeq.Add(1)
@@ -164,14 +176,14 @@ func StartReceiverAdvert(ctx context.Context, endpointID string, info *protocol.
 	}
 	// Keep extended=false (0x41) on the connectable peripheral header so Android/Samsung phones
 	// read Slot-0 GATT directly on this RPA MAC rather than waiting for an extended packet on a separate MAC.
-	hdrSD := ReceiverHeader(fullSD, false)
+	hdrSD := ReceiverHeaderWithPSM(fullSD, false, psm)
 	hdrErr := registerAdv("hdr", hdrType, hdrSD)
 	if !extOK && hdrErr != nil {
 		if appRegistered {
 			_ = mgr.Call(bluezGattMgrIface+".UnregisterApplication", 0, appRoot).Err
 		}
 		_ = conn.Close()
-		return nil, fmt.Errorf("register 0xFEF3 BLE receiver advertisement: %w", hdrErr)
+		return nil, nil, fmt.Errorf("register 0xFEF3 BLE receiver advertisement: %w", hdrErr)
 	}
 
 	var once sync.Once
@@ -197,7 +209,7 @@ func StartReceiverAdvert(ctx context.Context, endpointID string, info *protocol.
 		case <-doneCh:
 		}
 	}()
-	return stop, nil
+	return stop, fullSD, nil
 }
 
 func findBluezAdapter() (*dbus.Conn, dbus.ObjectPath, byte, error) {
@@ -348,6 +360,7 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 		emittedHash[devPath] = sigKey
 		mu.Unlock()
 
+		bleMAC, hasBLEMAC := parseMACString(addrStr)
 		if len(raw) >= 24 {
 			if parsed, err := ParseReceiverServiceData(raw); err == nil && parsed.EndpointID != selfEndpointID {
 				sp := ScannedPeer{
@@ -355,20 +368,22 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 					EndpointInfo: parsed.EndpointInfo,
 					BTAddr:       parsed.BTAddr,
 					HasBTAddr:    parsed.HasBTAddr,
+					BLEAddr:      bleMAC,
+					BLEAddrType:  addrType,
+					HasBLEAddr:   hasBLEMAC,
+					BLEPSM:       parsed.BLEPSM,
 					BLEPath:      string(devPath),
 				}
-				if !sp.HasBTAddr && addrType == "public" {
-					if mac, ok := parseMACString(addrStr); ok {
-						sp.BTAddr = mac
-						sp.HasBTAddr = true
-					}
+				if !sp.HasBTAddr && addrType == "public" && hasBLEMAC {
+					sp.BTAddr = bleMAC
+					sp.HasBTAddr = true
 				}
 				onPeer(sp)
 				return
 			}
 		}
 
-		if len(raw) == 15 && MatchesHeaderBloom(raw) {
+		if hdrPSM, ok := ParseHeaderPSM(raw); ok {
 			mu.Lock()
 			if gattBusy[devPath] {
 				mu.Unlock()
@@ -391,11 +406,19 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 				if err != nil || parsed.EndpointID == selfEndpointID {
 					return
 				}
+				psm := parsed.BLEPSM
+				if psm == 0 {
+					psm = hdrPSM
+				}
 				sp := ScannedPeer{
 					EndpointID:   parsed.EndpointID,
 					EndpointInfo: parsed.EndpointInfo,
 					BTAddr:       parsed.BTAddr,
 					HasBTAddr:    parsed.HasBTAddr,
+					BLEAddr:      bleMAC,
+					BLEAddrType:  addrType,
+					HasBLEAddr:   hasBLEMAC,
+					BLEPSM:       psm,
 					BLEPath:      string(devPath),
 				}
 				if !sp.HasBTAddr && pubMAC != ([6]byte{}) {

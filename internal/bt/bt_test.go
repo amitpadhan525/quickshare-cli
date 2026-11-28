@@ -1,7 +1,9 @@
 package bt
 
 import (
+	"bytes"
 	"encoding/binary"
+	"net"
 	"testing"
 )
 
@@ -56,5 +58,103 @@ func TestSDPEncodeAndExtractRFCOMMChannel(t *testing.T) {
 	}
 	if ch != 9 {
 		t.Fatalf("channel = %d, want 9", ch)
+	}
+}
+
+func TestBLEL2CAPHandshakeAndFraming(t *testing.T) {
+	clientRaw, serverRaw := net.Pipe()
+	defer clientRaw.Close()
+	defer serverRaw.Close()
+
+	msg := []byte{0x00, 0x00, 0x00, 0x05, 'h', 'e', 'l', 'l', 'o'}
+	reply := []byte{0x00, 0x00, 0x00, 0x02, 'o', 'k'}
+
+	srvErrCh := make(chan error, 1)
+	srvGotCh := make(chan []byte, 1)
+	go func() {
+		sc, err := HandshakeBLEL2CAPServer(serverRaw, quickShareSvcHash, func() []byte {
+			return []byte("slot0-test")
+		})
+		if err != nil {
+			srvErrCh <- err
+			return
+		}
+		got := make([]byte, len(msg))
+		for n := 0; n < len(got); {
+			m, rErr := sc.Read(got[n:])
+			if rErr != nil {
+				srvErrCh <- rErr
+				return
+			}
+			n += m
+		}
+		srvGotCh <- got
+		_, wErr := sc.Write(reply)
+		srvErrCh <- wErr
+	}()
+
+	cc, err := HandshakeBLEL2CAPClient(clientRaw, quickShareSvcHash)
+	if err != nil {
+		t.Fatalf("HandshakeBLEL2CAPClient: %v", err)
+	}
+	if _, err := cc.Write(msg); err != nil {
+		t.Fatalf("client Write: %v", err)
+	}
+
+	gotReply := make([]byte, len(reply))
+	for n := 0; n < len(gotReply); {
+		m, rErr := cc.Read(gotReply[n:])
+		if rErr != nil {
+			t.Fatalf("client Read: %v", rErr)
+		}
+		n += m
+	}
+	if err := <-srvErrCh; err != nil {
+		t.Fatalf("server error: %v", err)
+	}
+	if got := <-srvGotCh; !bytes.Equal(got, msg) {
+		t.Fatalf("server read %x, want %x", got, msg)
+	}
+	if !bytes.Equal(gotReply, reply) {
+		t.Fatalf("client read %x, want %x", gotReply, reply)
+	}
+}
+
+func TestBLEL2CAPLegacyFallback(t *testing.T) {
+	clientRaw, serverRaw := net.Pipe()
+	defer clientRaw.Close()
+	defer serverRaw.Close()
+
+	srvConnCh := make(chan net.Conn, 1)
+	srvErrCh := make(chan error, 1)
+	go func() {
+		sc, err := HandshakeBLEL2CAPServer(serverRaw, quickShareSvcHash, nil)
+		srvErrCh <- err
+		srvConnCh <- sc
+	}()
+
+	legacy := []byte{0x00, 0x00, 0x00, 0x03, 'a', 'b', 'c'}
+	go func() {
+		_, _ = clientRaw.Write(legacy)
+	}()
+
+	if err := <-srvErrCh; err != nil {
+		t.Fatalf("HandshakeBLEL2CAPServer legacy: %v", err)
+	}
+	sc := <-srvConnCh
+	buf := make([]byte, len(legacy))
+	n, err := sc.Read(buf)
+	if err != nil {
+		t.Fatalf("legacy Read: %v", err)
+	}
+	for n < len(legacy) {
+		m, rErr := sc.Read(buf[n:])
+		if rErr != nil {
+			t.Fatalf("legacy Read tail: %v", rErr)
+		}
+		n += m
+	}
+	if !bytes.Equal(buf, legacy) {
+		t.Fatalf("legacy got %x, want %x", buf, legacy)
 	}
 }

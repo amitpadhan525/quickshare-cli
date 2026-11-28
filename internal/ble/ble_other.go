@@ -15,6 +15,10 @@ type ScannedPeer struct {
 	EndpointInfo *protocol.EndpointInfo
 	BTAddr       [6]byte
 	HasBTAddr    bool
+	BLEAddr      [6]byte
+	BLEAddrType  string
+	HasBLEAddr   bool
+	BLEPSM       uint16
 	BLEPath      string
 }
 
@@ -26,6 +30,11 @@ func StartFastInit(ctx context.Context) (func(), error) {
 // StartReceiverAdvert is only implemented via BlueZ D-Bus on Linux.
 func StartReceiverAdvert(ctx context.Context, endpointID string, info *protocol.EndpointInfo) (func(), error) {
 	return nil, errors.New("BLE receiver advertising is only supported on Linux")
+}
+
+// StartReceiverAdvertWithPSM is only implemented via BlueZ D-Bus on Linux.
+func StartReceiverAdvertWithPSM(ctx context.Context, endpointID string, info *protocol.EndpointInfo, psm uint16) (func(), []byte, error) {
+	return nil, nil, errors.New("BLE receiver advertising is only supported on Linux")
 }
 
 // ScanPeers is only implemented via BlueZ D-Bus on Linux.

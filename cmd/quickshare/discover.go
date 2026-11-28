@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/amitpadhan525/quickshare-cli/internal/bt"
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
@@ -55,11 +54,7 @@ func runDiscover(ctx context.Context, args []string, appCfg config.Config) error
 		if name == "" {
 			name = "<hidden>"
 		}
-		targetInfo := fmt.Sprintf("%v", p.Addrs())
-		if len(p.Addrs()) == 0 && p.HasBTAddr {
-			targetInfo = "BT " + bt.FormatMAC(p.BTAddr)
-		}
-		fmt.Printf("  %-24s  [%-9s]  type=%-8s  id=%s  addr=%s\n", name, p.TransportLabel(), p.DeviceType, p.EndpointID, targetInfo)
+		fmt.Printf("  %-24s  [%-9s]  type=%-8s  id=%s  addr=%s\n", name, p.TransportLabel(), p.DeviceType, p.EndpointID, p.TargetSummary())
 	})
 	if err != nil && ctx.Err() == nil {
 		return err

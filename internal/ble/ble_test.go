@@ -2,6 +2,7 @@ package ble
 
 import (
 	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -105,5 +106,54 @@ func TestParseReceiverServiceDataAndHeaderBloom(t *testing.T) {
 	}
 	if MatchesHeaderBloom(hdr) {
 		t.Fatalf("expected corrupted bloom filter not to match")
+	}
+}
+
+func TestPSMHeaderAndExtraFieldsAndFastAdvBitmask(t *testing.T) {
+	info := &protocol.EndpointInfo{
+		Name:       "Moto G54",
+		DeviceType: protocol.DevicePhone,
+		Visible:    true,
+	}
+	const wantPSM uint16 = 0x0085
+	sd, err := ReceiverServiceDataWithPSM("MG54", info, [6]byte{}, wantPSM)
+	if err != nil {
+		t.Fatalf("ReceiverServiceDataWithPSM: %v", err)
+	}
+	parsed, err := ParseReceiverServiceData(sd)
+	if err != nil {
+		t.Fatalf("ParseReceiverServiceData: %v", err)
+	}
+	if parsed.BLEPSM != wantPSM {
+		t.Fatalf("BLEPSM = %d, want %d", parsed.BLEPSM, wantPSM)
+	}
+	if parsed.HasBTAddr {
+		t.Fatalf("expected HasBTAddr=false for zero MAC")
+	}
+
+	hdr17 := ReceiverHeaderWithPSM(sd, false, wantPSM)
+	if len(hdr17) != 17 {
+		t.Fatalf("len(hdr17) = %d, want 17", len(hdr17))
+	}
+	gotPSM, ok := ParseHeaderPSM(hdr17)
+	if !ok || gotPSM != wantPSM {
+		t.Fatalf("ParseHeaderPSM(17B) = (%d, %v), want (%d, true)", gotPSM, ok, wantPSM)
+	}
+	b64Hdr := []byte(base64.StdEncoding.EncodeToString(hdr17))
+	gotPSM, ok = ParseHeaderPSM(b64Hdr)
+	if !ok || gotPSM != wantPSM {
+		t.Fatalf("ParseHeaderPSM(base64) = (%d, %v), want (%d, true)", gotPSM, ok, wantPSM)
+	}
+
+	// Fast advertisement with Version=2, SocketVersion=1, fast=true -> 0x46
+	einfo, _ := info.Marshal()
+	inner := append([]byte{protocol.PCP, 0xfc, 0x9f, 0x5e, 'F', 'A', 'S', 'T', byte(len(einfo))}, einfo...)
+	fastSD := append([]byte{0x46, byte(len(inner))}, inner...)
+	fastParsed, err := ParseReceiverServiceData(fastSD)
+	if err != nil {
+		t.Fatalf("ParseReceiverServiceData(fast 0x46): %v", err)
+	}
+	if fastParsed.EndpointID != "FAST" || fastParsed.EndpointInfo.Name != "Moto G54" {
+		t.Fatalf("unexpected fast parsed: %+v", fastParsed)
 	}
 }

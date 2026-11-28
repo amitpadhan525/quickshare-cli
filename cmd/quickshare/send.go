@@ -264,11 +264,7 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 		if name == "" {
 			name = "<hidden>"
 		}
-		targetInfo := fmt.Sprintf("%v", p.Addrs())
-		if len(p.Addrs()) == 0 && p.HasBTAddr {
-			targetInfo = "BT " + bt.FormatMAC(p.BTAddr)
-		}
-		fmt.Printf("  [%d] %-24s [%s] (%s, ID: %s, %s)\n", i+1, name, p.TransportLabel(), p.DeviceType, p.EndpointID, targetInfo)
+		fmt.Printf("  [%d] %-24s [%s] (%s, ID: %s, %s)\n", i+1, name, p.TransportLabel(), p.DeviceType, p.EndpointID, p.TargetSummary())
 	}
 	if len(peers) == 1 {
 		ok, err := promptYesNo(ctx, fmt.Sprintf("Send to %q? [y/N]: ", peers[0].Name))
@@ -302,7 +298,9 @@ func peerMatches(p discovery.Peer, target string) bool {
 
 func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error) {
 	addrs := p.Addrs()
-	if len(addrs) == 0 && (!beta || !p.HasBTAddr) {
+	hasL2CAP := beta && p.BLEPSM > 0 && p.HasBLEAddr
+	hasRFCOMM := beta && p.HasBTAddr
+	if len(addrs) == 0 && !hasRFCOMM && !hasL2CAP {
 		return nil, fmt.Errorf("peer %s has no reachable IP or Bluetooth address", p.Name)
 	}
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
@@ -314,9 +312,17 @@ func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error
 		}
 		lastErr = err
 	}
-	if beta && p.HasBTAddr {
+	if hasRFCOMM {
 		fmt.Printf("  [BETA] Connecting via Bluetooth RFCOMM (%s)...\n", bt.FormatMAC(p.BTAddr))
 		conn, err := bt.DialRFCOMM(ctx, p.BTAddr, bt.NearbySharingUUIDBytes())
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if hasL2CAP {
+		fmt.Printf("  [BETA] Connecting via BLE L2CAP (%s PSM %d)...\n", bt.FormatMAC(p.BLEAddr), p.BLEPSM)
+		conn, err := bt.DialBLEL2CAP(ctx, p.BLEAddr, p.BLEAddrType, p.BLEPSM)
 		if err == nil {
 			return conn, nil
 		}

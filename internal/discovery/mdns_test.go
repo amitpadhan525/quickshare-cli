@@ -121,12 +121,31 @@ func TestMDNSCacheAssemblesSplitPackets(t *testing.T) {
 
 func TestPeerMergeWiFiAndBLE(t *testing.T) {
 	mac := [6]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66}
+	bleMAC := [6]byte{0x44, 0x55, 0x66, 0x77, 0x88, 0x99}
 	blePeer := Peer{
-		EndpointID: "Mrg1",
-		Name:       "Phone",
-		BTAddr:     mac,
-		HasBTAddr:  true,
-		ViaBLE:     true,
+		EndpointID:  "Mrg1",
+		Name:        "Phone",
+		BTAddr:      mac,
+		HasBTAddr:   true,
+		BLEAddr:     bleMAC,
+		BLEAddrType: "random",
+		HasBLEAddr:  true,
+		BLEPSM:      132,
+		ViaBLE:      true,
+	}
+	if got := blePeer.TargetSummary(); got != "BT 11:22:33:44:55:66" {
+		t.Fatalf("TargetSummary = %q, want BT MAC", got)
+	}
+	l2Peer := Peer{
+		EndpointID:  "L2P1",
+		BLEAddr:     bleMAC,
+		BLEAddrType: "random",
+		HasBLEAddr:  true,
+		BLEPSM:      132,
+		ViaBLE:      true,
+	}
+	if got := l2Peer.TargetSummary(); got != "BLE L2CAP #132" {
+		t.Fatalf("TargetSummary(L2CAP) = %q, want BLE L2CAP #132", got)
 	}
 	wifiPeer := Peer{
 		EndpointID: "Mrg1",
@@ -135,7 +154,7 @@ func TestPeerMergeWiFiAndBLE(t *testing.T) {
 		ViaWiFi:    true,
 	}
 	merged := blePeer.Merge(wifiPeer)
-	if merged.TransportLabel() != "Wi-Fi+BLE" || !merged.HasBTAddr || merged.Port != 45333 || merged.Name != "Phone" {
+	if merged.TransportLabel() != "Wi-Fi+BLE" || !merged.HasBTAddr || !merged.HasBLEAddr || merged.BLEPSM != 132 || merged.Port != 45333 || merged.Name != "Phone" {
 		t.Fatalf("unexpected merged peer: %+v", merged)
 	}
 }

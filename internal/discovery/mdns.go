@@ -20,18 +20,22 @@ import (
 
 // Peer represents a discovered Quick Share endpoint on the local network or BLE.
 type Peer struct {
-	EndpointID string
-	Name       string
-	DeviceType protocol.DeviceType
-	Visible    bool
-	QRCodeData []byte
-	IPs        []net.IP
-	Port       int
-	HostName   string
-	BTAddr     [6]byte
-	HasBTAddr  bool
-	ViaWiFi    bool
-	ViaBLE     bool
+	EndpointID  string
+	Name        string
+	DeviceType  protocol.DeviceType
+	Visible     bool
+	QRCodeData  []byte
+	IPs         []net.IP
+	Port        int
+	HostName    string
+	BTAddr      [6]byte
+	HasBTAddr   bool
+	BLEAddr     [6]byte
+	BLEAddrType string
+	HasBLEAddr  bool
+	BLEPSM      uint16
+	ViaWiFi     bool
+	ViaBLE      bool
 }
 
 // TransportLabel returns a human-readable transport badge for the discovered peer.
@@ -44,6 +48,21 @@ func (p Peer) TransportLabel() string {
 	default:
 		return "Wi-Fi"
 	}
+}
+
+// TargetSummary returns a formatted address/transport summary for UI display.
+func (p Peer) TargetSummary() string {
+	addrs := p.Addrs()
+	if len(addrs) > 0 {
+		return fmt.Sprintf("%v", addrs)
+	}
+	if p.HasBTAddr {
+		return fmt.Sprintf("BT %02X:%02X:%02X:%02X:%02X:%02X", p.BTAddr[0], p.BTAddr[1], p.BTAddr[2], p.BTAddr[3], p.BTAddr[4], p.BTAddr[5])
+	}
+	if p.HasBLEAddr && p.BLEPSM > 0 {
+		return fmt.Sprintf("BLE L2CAP #%d", p.BLEPSM)
+	}
+	return "[]"
 }
 
 // Merge combines IPs, Bluetooth MAC, and transport flags from other into p.
@@ -59,6 +78,14 @@ func (p Peer) Merge(other Peer) Peer {
 	if !other.HasBTAddr && p.HasBTAddr {
 		other.BTAddr = p.BTAddr
 		other.HasBTAddr = true
+	}
+	if !other.HasBLEAddr && p.HasBLEAddr {
+		other.BLEAddr = p.BLEAddr
+		other.BLEAddrType = p.BLEAddrType
+		other.HasBLEAddr = true
+	}
+	if other.BLEPSM == 0 && p.BLEPSM > 0 {
+		other.BLEPSM = p.BLEPSM
 	}
 	if len(other.QRCodeData) == 0 && len(p.QRCodeData) > 0 {
 		other.QRCodeData = p.QRCodeData
@@ -97,6 +124,7 @@ type Advertiser struct {
 	bleCancel context.CancelFunc
 	bleStop   func()
 	bleErr    error
+	bleSlot0  []byte
 	advCancel context.CancelFunc
 }
 
@@ -108,8 +136,21 @@ func (a *Advertiser) BLEReceiverStatus() (bool, error) {
 	return a.bleStop != nil, a.bleErr
 }
 
+// BLESlot0 returns the Slot-0 0xFEF3 service data bytes being advertised, if any.
+func (a *Advertiser) BLESlot0() []byte {
+	if a == nil {
+		return nil
+	}
+	return a.bleSlot0
+}
+
 // Advertise starts mDNS (and best-effort BLE 0xFEF3) advertisement for the given endpoint and listening TCP port.
 func Advertise(endpointID string, info *protocol.EndpointInfo, port int) (*Advertiser, error) {
+	return AdvertiseWithBLEPSM(endpointID, info, port, 0)
+}
+
+// AdvertiseWithBLEPSM starts mDNS and BLE 0xFEF3 advertisement, embedding an optional BLE L2CAP PSM.
+func AdvertiseWithBLEPSM(endpointID string, info *protocol.EndpointInfo, port int, blePSM uint16) (*Advertiser, error) {
 	instanceName, err := protocol.BuildServiceInstanceName(endpointID)
 	if err != nil {
 		return nil, err
@@ -154,7 +195,7 @@ func Advertise(endpointID string, info *protocol.EndpointInfo, port int) (*Adver
 	}
 
 	bleCtx, bleCancel := context.WithCancel(context.Background())
-	bleStop, bleErr := ble.StartReceiverAdvert(bleCtx, endpointID, info)
+	bleStop, bleSlot0, bleErr := ble.StartReceiverAdvertWithPSM(bleCtx, endpointID, info, blePSM)
 
 	advCtx, advCancel := context.WithCancel(context.Background())
 	go reannounceMDNS(advCtx, instanceName, host, port, txtVal, ips, ifaces)
@@ -164,6 +205,7 @@ func Advertise(endpointID string, info *protocol.EndpointInfo, port int) (*Adver
 		bleCancel: bleCancel,
 		bleStop:   bleStop,
 		bleErr:    bleErr,
+		bleSlot0:  bleSlot0,
 		advCancel: advCancel,
 	}, nil
 }
@@ -230,8 +272,11 @@ func BrowseAll(ctx context.Context, selfEndpointID string, includeBLE bool, onPe
 		defer stopBLE()
 	}
 
+	var bleWG sync.WaitGroup
 	if includeBLE {
+		bleWG.Add(1)
 		go func() {
+			defer bleWG.Done()
 			_ = ble.ScanPeers(ctx, selfEndpointID, func(sp ble.ScannedPeer) {
 				name := ""
 				var devType protocol.DeviceType
@@ -247,14 +292,18 @@ func BrowseAll(ctx context.Context, selfEndpointID string, includeBLE bool, onPe
 					name = "Quick Share (" + sp.EndpointID + ")"
 				}
 				onPeer(Peer{
-					EndpointID: sp.EndpointID,
-					Name:       name,
-					DeviceType: devType,
-					Visible:    visible,
-					QRCodeData: qrData,
-					BTAddr:     sp.BTAddr,
-					HasBTAddr:  sp.HasBTAddr,
-					ViaBLE:     true,
+					EndpointID:  sp.EndpointID,
+					Name:        name,
+					DeviceType:  devType,
+					Visible:     visible,
+					QRCodeData:  qrData,
+					BTAddr:      sp.BTAddr,
+					HasBTAddr:   sp.HasBTAddr,
+					BLEAddr:     sp.BLEAddr,
+					BLEAddrType: sp.BLEAddrType,
+					HasBLEAddr:  sp.HasBLEAddr,
+					BLEPSM:      sp.BLEPSM,
+					ViaBLE:      true,
 				})
 			})
 		}()
@@ -271,6 +320,7 @@ func BrowseAll(ctx context.Context, selfEndpointID string, includeBLE bool, onPe
 		opts4 := append(append([]zeroconf.ClientOption(nil), opts...), zeroconf.SelectIPTraffic(zeroconf.IPv4))
 		resolver, err = zeroconf.NewResolver(opts4...)
 		if err != nil {
+			bleWG.Wait()
 			return fmt.Errorf("create mDNS resolver: %w", err)
 		}
 	}
@@ -295,6 +345,7 @@ func BrowseAll(ctx context.Context, selfEndpointID string, includeBLE bool, onPe
 
 	err = resolver.Browse(ctx, protocol.ServiceType, "local.", entries)
 	wg.Wait()
+	bleWG.Wait()
 	if err != nil && ctx.Err() == nil {
 		return fmt.Errorf("browse mDNS: %w", err)
 	}

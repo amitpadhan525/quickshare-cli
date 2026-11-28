@@ -14,7 +14,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/amitpadhan525/quickshare-cli/internal/bt"
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
@@ -367,11 +366,7 @@ func selectDeviceFromList(ctx context.Context, peers []discovery.Peer) (peer dis
 			if name == "" {
 				name = "<hidden>"
 			}
-			targetInfo := fmt.Sprintf("%v", p.Addrs())
-			if len(p.Addrs()) == 0 && p.HasBTAddr {
-				targetInfo = "BT " + bt.FormatMAC(p.BTAddr)
-			}
-			fmt.Printf("  [%d] %-24s [%s] (%s, ID: %s, %s)\n", i+1, name, p.TransportLabel(), p.DeviceType, p.EndpointID, targetInfo)
+			fmt.Printf("  [%d] %-24s [%s] (%s, ID: %s, %s)\n", i+1, name, p.TransportLabel(), p.DeviceType, p.EndpointID, p.TargetSummary())
 		}
 		fmt.Println("  [r] Rescan  [q] QR code  [b] Back  [0] Exit")
 

@@ -10,8 +10,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/ble"
 	"github.com/amitpadhan525/quickshare-cli/internal/bt"
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
@@ -69,9 +71,51 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 		DeviceType: devType,
 		Visible:    true,
 	}
-	adv, err := discovery.Advertise(endpointID, epInfo, listenPort)
+
+	connCh := make(chan net.Conn, 8)
+	rxCtx, rxCancel := context.WithCancel(ctx)
+	defer rxCancel()
+
+	var slot0Store atomic.Value
+	var blePSM uint16
+	var stopBT, stopL2 func()
+	var btErr, l2Err error
+	if *beta {
+		stopBT, btErr = bt.ListenRFCOMM(rxCtx, bt.NearbySharingUUID(), func(c net.Conn) {
+			select {
+			case connCh <- c:
+			case <-rxCtx.Done():
+				_ = c.Close()
+			}
+		})
+		if stopBT != nil {
+			defer stopBT()
+		}
+		adapterMAC, _ := ble.LocalAdapterMAC()
+		blePSM, stopL2, l2Err = bt.ListenBLEL2CAP(rxCtx, adapterMAC, func() []byte {
+			if v := slot0Store.Load(); v != nil {
+				b, _ := v.([]byte)
+				return b
+			}
+			return nil
+		}, func(c net.Conn) {
+			select {
+			case connCh <- c:
+			case <-rxCtx.Done():
+				_ = c.Close()
+			}
+		})
+		if stopL2 != nil {
+			defer stopL2()
+		}
+	}
+
+	adv, err := discovery.AdvertiseWithBLEPSM(endpointID, epInfo, listenPort, blePSM)
 	if err != nil {
 		return err
+	}
+	if s0 := adv.BLESlot0(); len(s0) > 0 {
+		slot0Store.Store(s0)
 	}
 	defer adv.Close()
 
@@ -100,23 +144,16 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	var activeWG sync.WaitGroup
 	defer activeWG.Wait()
 
-	connCh := make(chan net.Conn, 8)
-	rxCtx, rxCancel := context.WithCancel(ctx)
-	defer rxCancel()
-
 	if *beta {
-		stopBT, btErr := bt.ListenRFCOMM(rxCtx, bt.NearbySharingUUID(), func(c net.Conn) {
-			select {
-			case connCh <- c:
-			case <-rxCtx.Done():
-				_ = c.Close()
-			}
-		})
 		if btErr == nil && stopBT != nil {
-			defer stopBT()
 			fmt.Printf("  Bluetooth   : [BETA] RFCOMM listener active\n")
 		} else if btErr != nil && *verbose {
 			fmt.Printf("  Bluetooth   : RFCOMM inactive (%v)\n", btErr)
+		}
+		if l2Err == nil && stopL2 != nil {
+			fmt.Printf("  Bluetooth   : [BETA] BLE L2CAP listener active (PSM %d)\n", blePSM)
+		} else if l2Err != nil && *verbose {
+			fmt.Printf("  Bluetooth   : BLE L2CAP inactive (%v)\n", l2Err)
 		}
 	}
 

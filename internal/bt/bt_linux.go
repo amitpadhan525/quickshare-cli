@@ -4,6 +4,7 @@ package bt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,6 +21,9 @@ const (
 	bluezProfileMgrPath = dbus.ObjectPath("/org/bluez")
 	bluezProfileMgrIf   = "org.bluez.ProfileManager1"
 	bluezProfileIf      = "org.bluez.Profile1"
+
+	btSecurityOpt = 4 // BT_SECURITY from <bluetooth/bluetooth.h>
+	btSecurityLow = 1 // BT_SECURITY_LOW
 )
 
 var profileSeq atomic.Uint64
@@ -207,6 +211,69 @@ func (timeoutError) Timeout() bool   { return true }
 func (timeoutError) Temporary() bool { return true }
 func osTimeoutErr() error            { return timeoutError{} }
 
+func setBTSecurityLow(fd int) {
+	_ = unix.SetsockoptString(fd, unix.SOL_BLUETOOTH, btSecurityOpt, string([]byte{btSecurityLow, 0}))
+}
+
+func connectBTNonBlocking(ctx context.Context, fd int, sa unix.Sockaddr) error {
+	if err := unix.SetNonblock(fd, true); err != nil {
+		return err
+	}
+	err := unix.Connect(fd, sa)
+	if err == nil {
+		return nil
+	}
+	if err != unix.EINPROGRESS && err != unix.EALREADY {
+		return err
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		timeoutMs := 150
+		if dl, ok := ctx.Deadline(); ok {
+			rem := time.Until(dl)
+			if rem <= 0 {
+				return ctx.Err()
+			}
+			if int(rem.Milliseconds()) < timeoutMs {
+				timeoutMs = int(rem.Milliseconds())
+				if timeoutMs < 1 {
+					timeoutMs = 1
+				}
+			}
+		}
+		fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+		n, pErr := unix.Poll(fds, timeoutMs)
+		if pErr == unix.EINTR {
+			continue
+		}
+		if pErr != nil {
+			return pErr
+		}
+		if n > 0 {
+			soErr, gErr := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+			if gErr != nil {
+				return gErr
+			}
+			if soErr != 0 {
+				return unix.Errno(soErr)
+			}
+			return nil
+		}
+	}
+}
+
+func isTransientBTConnectErr(err error) bool {
+	return errors.Is(err, unix.EHOSTDOWN) ||
+		errors.Is(err, unix.EAGAIN) ||
+		errors.Is(err, unix.ETIMEDOUT) ||
+		errors.Is(err, unix.EBUSY) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
 // DialRFCOMM discovers the NearbySharing RFCOMM channel via SDP and connects over AF_BLUETOOTH.
 func DialRFCOMM(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (net.Conn, error) {
 	ch, err := resolveRFCOMMChannel(ctx, mac, uuidBytes)
@@ -218,22 +285,14 @@ func DialRFCOMM(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (net.Conn,
 	if err != nil {
 		return nil, fmt.Errorf("create RFCOMM socket: %w", err)
 	}
+	setBTSecurityLow(fd)
 
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = unix.Shutdown(fd, unix.SHUT_RDWR)
-		case <-done:
-		}
-	}()
-
-	err = unix.Connect(fd, &unix.SockaddrRFCOMM{
+	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := connectBTNonBlocking(dialCtx, fd, &unix.SockaddrRFCOMM{
 		Addr:    reverseMAC(mac),
 		Channel: ch,
-	})
-	close(done)
-	if err != nil {
+	}); err != nil {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("connect RFCOMM %s ch %d: %w", FormatMAC(mac), ch, err)
 	}
@@ -247,30 +306,55 @@ func DialRFCOMM(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (net.Conn,
 }
 
 func resolveRFCOMMChannel(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (uint8, error) {
-	sdpCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(350 * time.Millisecond):
+			}
+		}
+		ch, err := resolveRFCOMMChannelOnce(ctx, mac, uuidBytes)
+		if err == nil {
+			return ch, nil
+		}
+		lastErr = err
+		if !isTransientBTConnectErr(err) {
+			break
+		}
+	}
+	return 0, lastErr
+}
+
+func resolveRFCOMMChannelOnce(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (uint8, error) {
+	sdpCtx, cancel := context.WithTimeout(ctx, 7500*time.Millisecond)
 	defer cancel()
 
 	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_STREAM, unix.BTPROTO_L2CAP)
 	if err != nil {
 		return 0, fmt.Errorf("create L2CAP SDP socket: %w", err)
 	}
-	defer unix.Close(fd)
 
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-sdpCtx.Done():
-			_ = unix.Shutdown(fd, unix.SHUT_RDWR)
-		case <-done:
-		}
-	}()
-
-	if err := unix.Connect(fd, &unix.SockaddrL2{
+	if err := connectBTNonBlocking(sdpCtx, fd, &unix.SockaddrL2{
 		PSM:  0x0001,
 		Addr: reverseMAC(mac),
 	}); err != nil {
+		_ = unix.Close(fd)
 		return 0, fmt.Errorf("connect L2CAP SDP: %w", err)
+	}
+
+	conn, err := newBTConn(fd, btAddr{mac: "local"}, btAddr{mac: FormatMAC(mac)})
+	if err != nil {
+		_ = unix.Close(fd)
+		return 0, err
+	}
+	defer conn.Close()
+	if dl, ok := sdpCtx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
 	}
 
 	var allAttrs []byte
@@ -281,10 +365,10 @@ func resolveRFCOMMChannel(ctx context.Context, mac [6]byte, uuidBytes [16]byte) 
 	for {
 		req := buildSDPServiceSearchAttrReq(txID, uuidBytes, cont)
 		txID++
-		if _, err := unix.Write(fd, req); err != nil {
+		if _, err := conn.Write(req); err != nil {
 			return 0, fmt.Errorf("write SDP request: %w", err)
 		}
-		n, err := unix.Read(fd, buf)
+		n, err := conn.Read(buf)
 		if err != nil {
 			return 0, fmt.Errorf("read SDP response: %w", err)
 		}
@@ -352,6 +436,7 @@ func ListenRFCOMM(ctx context.Context, uuidStr string, onConn func(net.Conn)) (f
 	opts := map[string]dbus.Variant{
 		"Name":                  dbus.MakeVariant("NearbySharing"),
 		"Role":                  dbus.MakeVariant("server"),
+		"Channel":               dbus.MakeVariant(uint16(0)),
 		"RequireAuthentication": dbus.MakeVariant(false),
 		"RequireAuthorization":  dbus.MakeVariant(false),
 		"AutoConnect":           dbus.MakeVariant(false),

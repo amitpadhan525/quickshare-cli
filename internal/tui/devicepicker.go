@@ -56,7 +56,9 @@ func PickDeviceWithBLE(ctx context.Context, selfID string, scanDur time.Duration
 	scanCtx, cancel := context.WithTimeout(ctx, scanDur)
 	defer cancel()
 
+	browseDone := make(chan struct{})
 	go func() {
+		defer close(browseDone)
 		bErr := discovery.BrowseAll(scanCtx, selfID, includeBLE, func(peer discovery.Peer) {
 			select {
 			case events <- peerFoundMsg(peer):
@@ -80,6 +82,10 @@ func PickDeviceWithBLE(ctx context.Context, selfID string, scanDur time.Duration
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
 	finalModel, err := p.Run()
 	cancel()
+	select {
+	case <-browseDone:
+	case <-time.After(1800 * time.Millisecond):
+	}
 	if err != nil {
 		return DevicePickerResult{}, err
 	}
@@ -300,11 +306,7 @@ func (m *dpModel) View() string {
 			if i == m.cursor {
 				prefix = "▸ "
 			}
-			targetInfo := fmt.Sprintf("%v", p.Addrs())
-			if len(p.Addrs()) == 0 && p.HasBTAddr {
-				targetInfo = fmt.Sprintf("BT %02X:%02X:%02X:%02X:%02X:%02X", p.BTAddr[0], p.BTAddr[1], p.BTAddr[2], p.BTAddr[3], p.BTAddr[4], p.BTAddr[5])
-			}
-			text := fmt.Sprintf("%s[%d] %-20s [%s] (%s, ID: %s, %s)", prefix, i+1, name, p.TransportLabel(), p.DeviceType, p.EndpointID, targetInfo)
+			text := fmt.Sprintf("%s[%d] %-20s [%s] (%s, ID: %s, %s)", prefix, i+1, name, p.TransportLabel(), p.DeviceType, p.EndpointID, p.TargetSummary())
 			var rendered string
 			if i == m.cursor {
 				rendered = activeStyle.Render(text)
