@@ -83,6 +83,11 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	fmt.Printf("  Device Name : %s (%s)\n", *name, devType)
 	fmt.Printf("  Endpoint ID : %s\n", endpointID)
 	fmt.Printf("  Listening   : TCP port %d (mDNS %s)\n", listenPort, protocol.ServiceType)
+	if bleActive, bleErr := adv.BLEReceiverStatus(); bleActive {
+		fmt.Printf("  Bluetooth   : BLE 0xFEF3 receiver wake-up active\n")
+	} else if bleErr != nil && *verbose {
+		fmt.Printf("  Bluetooth   : inactive (%v)\n", bleErr)
+	}
 	fmt.Printf("  Output Dir  : %s\n", resolvedDir)
 	if isUFWActive() {
 		fmt.Printf("  Firewall    : ufw is active! Allow incoming transfers with:\n")
@@ -91,6 +96,8 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	fmt.Println("Waiting for incoming transfers (press Ctrl+C to stop)...")
 
 	var promptMu sync.Mutex
+	var activeWG sync.WaitGroup
+	defer activeWG.Wait()
 
 	for {
 		conn, err := ln.Accept()
@@ -154,6 +161,8 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 						dest := session.UniqueDestPath(resolvedDir, fmt.Sprintf("quickshare-%s.txt", time.Now().Format("2006-01-02-150405")))
 						if wErr := os.WriteFile(dest, []byte(content), 0o644); wErr == nil {
 							fmt.Printf("  Saved text: %s\n", dest)
+						} else {
+							fmt.Fprintf(os.Stderr, "  Failed to save text: %v\n", wErr)
 						}
 					}
 				},
@@ -181,7 +190,11 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 			handle(conn)
 			return nil
 		}
-		go handle(conn)
+		activeWG.Add(1)
+		go func(c net.Conn) {
+			defer activeWG.Done()
+			handle(c)
+		}(conn)
 	}
 }
 

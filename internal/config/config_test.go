@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,5 +52,20 @@ func TestLoadOrCreateAndSet(t *testing.T) {
 
 	if err := cfg.Set("port", "99999"); err == nil {
 		t.Fatalf("expected error for invalid port")
+	}
+}
+
+func TestLoadOrCreateInvalidReturnsDefaults(t *testing.T) {
+	tmp := t.TempDir()
+	cfgPath := filepath.Join(tmp, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"port": 99999, "device_name": "Broken"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := LoadOrCreate(cfgPath)
+	if err == nil {
+		t.Fatalf("expected validation error")
+	}
+	if cfg.Port != 45333 {
+		t.Fatalf("expected default port 45333 on error, got %d", cfg.Port)
 	}
 }

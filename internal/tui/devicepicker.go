@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,7 +60,7 @@ func PickDevice(ctx context.Context, selfID string, scanDur time.Duration) (Devi
 		})
 		select {
 		case events <- scanDoneMsg{err: bErr}:
-		case <-ctx.Done():
+		case <-scanCtx.Done():
 		}
 	}()
 
@@ -131,7 +132,7 @@ func (m *dpModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case peerFoundMsg:
 		p := discovery.Peer(msg)
 		if idx, ok := m.seen[p.EndpointID]; ok {
-			m.peers[idx] = p
+			m.peers[idx] = m.peers[idx].Merge(p)
 		} else {
 			m.seen[p.EndpointID] = len(m.peers)
 			m.peers = append(m.peers, p)
@@ -150,21 +151,40 @@ func (m *dpModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyEsc:
 			return m.selectAction("back")
 		case tea.KeyUp:
+			m.numBuf = ""
 			if m.cursor > 0 {
 				m.cursor--
 			}
 		case tea.KeyDown:
+			m.numBuf = ""
 			if m.cursor < len(m.peers)-1 {
 				m.cursor++
 			}
+		case tea.KeyBackspace:
+			if len(m.numBuf) > 0 {
+				m.numBuf = m.numBuf[:len(m.numBuf)-1]
+			}
 		case tea.KeyEnter:
+			if m.numBuf != "" {
+				if parsed, err := strconv.Atoi(m.numBuf); err == nil && parsed >= 1 && parsed <= len(m.peers) {
+					return m.selectPeer(parsed - 1)
+				}
+				m.numBuf = ""
+			}
 			if len(m.peers) > 0 {
 				return m.selectPeer(m.cursor)
 			}
 		case tea.KeyRunes:
-			k := strings.ToLower(msg.String())
+			k := strings.ToLower(string(msg.Runes))
 			switch k {
 			case "0":
+				if m.numBuf != "" {
+					if parsed, err := strconv.Atoi(m.numBuf + "0"); err == nil && parsed >= 1 && parsed <= len(m.peers) {
+						return m.selectPeer(parsed - 1)
+					}
+					m.numBuf = ""
+					return m, nil
+				}
 				return m.selectAction("exit")
 			case "b":
 				return m.selectAction("back")
@@ -173,26 +193,41 @@ func (m *dpModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "r":
 				return m.selectAction("rescan")
 			case "k":
+				m.numBuf = ""
 				if m.cursor > 0 {
 					m.cursor--
 				}
 			case "j":
+				m.numBuf = ""
 				if m.cursor < len(m.peers)-1 {
 					m.cursor++
 				}
 			default:
 				if len(k) == 1 && k[0] >= '1' && k[0] <= '9' {
 					num := int(k[0] - '0')
-					if num <= len(m.peers) && (len(m.peers) <= 9 || num*10 > len(m.peers)) {
-						return m.selectPeer(num - 1)
-					}
-					if len(m.peers) > 9 {
-						m.numBuf += k
-						var parsed int
-						fmt.Sscanf(m.numBuf, "%d", &parsed)
-						if parsed >= 1 && parsed <= len(m.peers) && parsed*10 > len(m.peers) {
-							return m.selectPeer(parsed - 1)
+					if len(m.peers) <= 9 {
+						if num <= len(m.peers) {
+							return m.selectPeer(num - 1)
 						}
+						return m, nil
+					}
+					candidate := m.numBuf + k
+					parsed, err := strconv.Atoi(candidate)
+					if err != nil || parsed > len(m.peers) {
+						// Restart prefix with the newly typed single digit if valid.
+						if num <= len(m.peers) {
+							if num*10 > len(m.peers) {
+								return m.selectPeer(num - 1)
+							}
+							m.numBuf = k
+						} else {
+							m.numBuf = ""
+						}
+						return m, nil
+					}
+					m.numBuf = candidate
+					if parsed*10 > len(m.peers) {
+						return m.selectPeer(parsed - 1)
 					}
 				}
 			}

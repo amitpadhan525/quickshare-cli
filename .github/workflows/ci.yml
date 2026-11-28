@@ -19,8 +19,13 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Format check
+        run: test -z "$(gofmt -l .)"
+
       - name: Vet
-        run: go vet ./...
+        run: |
+          go vet ./...
+          GOOS=darwin GOARCH=amd64 go vet ./...
 
       - name: Test
         run: go test -race -v ./...
@@ -28,11 +33,15 @@ jobs:
       - name: Build cross-platform binaries
         run: make dist
 
-      - name: Validate desktop entry and build .deb packages
+      - name: Validate desktop entry, packaging scripts, and .deb packages
         run: |
           sudo apt-get update
           sudo apt-get install -y desktop-file-utils
           desktop-file-validate packaging/quickshare-cli.desktop
+          bash -n packaging/deb/build-deb.sh packaging/appimage/build-appimage.sh packaging/apt/build-apt-repo.sh packaging/aur/render.sh
+          TMP_AUR="$(mktemp -d)"
+          bash packaging/aur/render.sh 0.1.10 deadbeef "$TMP_AUR"
+          rm -rf "$TMP_AUR"
           make deb
           dpkg-deb -I dist/quickshare-cli_*_amd64.deb
           dpkg-deb -c dist/quickshare-cli_*_amd64.deb

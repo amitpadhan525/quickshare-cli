@@ -88,7 +88,7 @@ func (m *promptModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeySpace:
 			m.value += " "
 		case tea.KeyRunes:
-			m.value += msg.String()
+			m.value += string(msg.Runes)
 		}
 	case tea.MouseMsg:
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft && msg.Y == 5 {

@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/ble"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 	"github.com/grandcat/zeroconf"
 )
@@ -23,6 +25,15 @@ type Peer struct {
 	IPs        []net.IP
 	Port       int
 	HostName   string
+}
+
+// Merge combines IPs and falls back to p.Name when other.Name is empty.
+func (p Peer) Merge(other Peer) Peer {
+	other.IPs = mergeIPs(p.IPs, other.IPs)
+	if other.Name == "" {
+		other.Name = p.Name
+	}
+	return other
 }
 
 // Addrs returns candidate host:port addresses ordered with IPv4 first.
@@ -48,12 +59,23 @@ func (p Peer) Addrs() []string {
 	return append(v4, v6...)
 }
 
-// Advertiser publishes this device's Quick Share mDNS service.
+// Advertiser publishes this device's Quick Share mDNS service (and optional Linux BLE 0xFEF3).
 type Advertiser struct {
-	server *zeroconf.Server
+	server    *zeroconf.Server
+	bleCancel context.CancelFunc
+	bleStop   func()
+	bleErr    error
 }
 
-// Advertise starts mDNS advertisement for the given endpoint and listening TCP port.
+// BLEReceiverStatus reports whether Linux BLE 0xFEF3 receiver advertising started.
+func (a *Advertiser) BLEReceiverStatus() (bool, error) {
+	if a == nil {
+		return false, nil
+	}
+	return a.bleStop != nil, a.bleErr
+}
+
+// Advertise starts mDNS (and best-effort BLE 0xFEF3) advertisement for the given endpoint and listening TCP port.
 func Advertise(endpointID string, info *protocol.EndpointInfo, port int) (*Advertiser, error) {
 	instanceName, err := protocol.BuildServiceInstanceName(endpointID)
 	if err != nil {
@@ -67,7 +89,8 @@ func Advertise(endpointID string, info *protocol.EndpointInfo, port int) (*Adver
 	ifaces := multicastInterfaces()
 	ips := advertisedIPs(ifaces)
 	host, _ := os.Hostname()
-	if strings.TrimSpace(host) == "" {
+	host = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(host), "."), ".local")
+	if host == "" {
 		host = "quickshare"
 	}
 
@@ -96,7 +119,16 @@ func Advertise(endpointID string, info *protocol.EndpointInfo, port int) (*Adver
 	if err != nil {
 		return nil, fmt.Errorf("register mDNS service: %w", err)
 	}
-	return &Advertiser{server: srv}, nil
+
+	bleCtx, bleCancel := context.WithCancel(context.Background())
+	bleStop, bleErr := ble.StartReceiverAdvert(bleCtx, endpointID, info)
+
+	return &Advertiser{
+		server:    srv,
+		bleCancel: bleCancel,
+		bleStop:   bleStop,
+		bleErr:    bleErr,
+	}, nil
 }
 
 func advertisedIPs(ifaces []net.Interface) []string {
@@ -131,15 +163,30 @@ func advertisedIPs(ifaces []net.Interface) []string {
 	return append(v4, v6...)
 }
 
-// Close stops advertising the mDNS service.
+// Close stops advertising the mDNS and BLE services.
 func (a *Advertiser) Close() {
-	if a != nil && a.server != nil {
+	if a == nil {
+		return
+	}
+	if a.bleStop != nil {
+		a.bleStop()
+	}
+	if a.bleCancel != nil {
+		a.bleCancel()
+	}
+	if a.server != nil {
 		a.server.Shutdown()
 	}
 }
 
 // Browse listens for Quick Share peers until ctx is canceled.
+// On Linux with Bluetooth enabled, it also emits a 0xFE2C BLE FastInit wake-up
+// broadcast so nearby phones start advertising on mDNS.
 func Browse(ctx context.Context, selfEndpointID string, onPeer func(Peer)) error {
+	if stopBLE, err := ble.StartFastInit(ctx); err == nil && stopBLE != nil {
+		defer stopBLE()
+	}
+
 	ifaces := multicastInterfaces()
 	var opts []zeroconf.ClientOption
 	if len(ifaces) > 0 {
@@ -186,10 +233,7 @@ func Discover(ctx context.Context, selfEndpointID string) ([]Peer, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if existing, ok := byID[p.EndpointID]; ok {
-			p.IPs = mergeIPs(existing.IPs, p.IPs)
-			if p.Name == "" {
-				p.Name = existing.Name
-			}
+			p = existing.Merge(p)
 		}
 		byID[p.EndpointID] = p
 	})
@@ -200,6 +244,14 @@ func Discover(ctx context.Context, selfEndpointID string) ([]Peer, error) {
 	for _, p := range byID {
 		out = append(out, p)
 	}
+	sort.Slice(out, func(i, j int) bool {
+		ni := strings.ToLower(out[i].Name)
+		nj := strings.ToLower(out[j].Name)
+		if ni != nj {
+			return ni < nj
+		}
+		return out[i].EndpointID < out[j].EndpointID
+	})
 	return out, err
 }
 
@@ -235,9 +287,19 @@ func parseServiceEntry(entry *zeroconf.ServiceEntry, selfEndpointID string) (Pee
 		return Peer{}, false
 	}
 
+	name := info.Name
+	if name == "" && len(info.QRCodeData) == 0 {
+		host := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(entry.HostName), "."), ".local")
+		if host != "" && host != endpointID {
+			name = host
+		} else {
+			name = "Quick Share (" + endpointID + ")"
+		}
+	}
+
 	return Peer{
 		EndpointID: endpointID,
-		Name:       info.Name,
+		Name:       name,
 		DeviceType: info.DeviceType,
 		Visible:    info.Visible,
 		QRCodeData: info.QRCodeData,

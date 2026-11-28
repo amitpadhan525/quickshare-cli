@@ -47,8 +47,11 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	defer wc.close()
 
 	go func() {
-		<-ctx.Done()
-		wc.close()
+		select {
+		case <-ctx.Done():
+			wc.close()
+		case <-wc.closedCh:
+		}
 	}()
 
 	isText := req.Text != ""
@@ -139,12 +142,9 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	if err := wc.writeOfflineFrame(newConnectionResponseAcceptFrame()); err != nil {
 		return fmt.Errorf("send ConnectionResponse: %w", err)
 	}
-	peerResp, err := wc.readOfflineFrame()
+	peerResp, err := readConnectionResponse(wc)
 	if err != nil {
 		return fmt.Errorf("read ConnectionResponse: %w", err)
-	}
-	if peerResp.GetV1().GetType() != connections.V1Frame_CONNECTION_RESPONSE {
-		return fmt.Errorf("expected CONNECTION_RESPONSE, got %v", peerResp.GetV1().GetType())
 	}
 	if peerResp.GetV1().GetConnectionResponse().GetResponse() != connections.ConnectionResponseFrame_ACCEPT {
 		return fmt.Errorf("connection rejected by peer: %v", peerResp.GetV1().GetConnectionResponse().GetResponse())
@@ -313,7 +313,11 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	go func() {
 		for {
 			f, err := wc.readOfflineFrame()
-			framesCh <- readResult{frame: f, err: err}
+			select {
+			case framesCh <- readResult{frame: f, err: err}:
+			case <-wc.closedCh:
+				return
+			}
 			if err != nil {
 				return
 			}
@@ -411,6 +415,12 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 			}
 			n, readErr := fh.Read(buf)
 			if n > 0 {
+				if offset+int64(n) > f.size {
+					_ = fh.Close()
+					_ = wc.sendSharingFrame(newSharingCancelFrame())
+					wc.sendDisconnection()
+					return fmt.Errorf("file %s grew during transfer", f.name)
+				}
 				chunkCopy := make([]byte, n)
 				copy(chunkCopy, buf[:n])
 				frame := newPayloadTransferFrame(

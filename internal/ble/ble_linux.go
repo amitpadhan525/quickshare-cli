@@ -65,8 +65,10 @@ func StartFastInit(ctx context.Context) (func(), error) {
 	}
 
 	var once sync.Once
+	doneCh := make(chan struct{})
 	stop := func() {
 		once.Do(func() {
+			close(doneCh)
 			_ = mgr.Call(bluezAdvMgrIface+".UnregisterAdvertisement", 0, advPath).Err
 			_ = conn.Export(nil, advPath, bluezAdvIface)
 			_ = conn.Export(nil, advPath, "org.freedesktop.DBus.Properties")
@@ -74,8 +76,11 @@ func StartFastInit(ctx context.Context) (func(), error) {
 		})
 	}
 	go func() {
-		<-ctx.Done()
-		stop()
+		select {
+		case <-ctx.Done():
+			stop()
+		case <-doneCh:
+		}
 	}()
 	return stop, nil
 }
@@ -153,8 +158,10 @@ func StartReceiverAdvert(ctx context.Context, endpointID string, info *protocol.
 	}
 
 	var once sync.Once
+	doneCh := make(chan struct{})
 	stop := func() {
 		once.Do(func() {
+			close(doneCh)
 			for _, ap := range advPaths {
 				_ = mgr.Call(bluezAdvMgrIface+".UnregisterAdvertisement", 0, ap).Err
 				_ = conn.Export(nil, ap, bluezAdvIface)
@@ -167,8 +174,11 @@ func StartReceiverAdvert(ctx context.Context, endpointID string, info *protocol.
 		})
 	}
 	go func() {
-		<-ctx.Done()
-		stop()
+		select {
+		case <-ctx.Done():
+			stop()
+		case <-doneCh:
+		}
 	}()
 	return stop, nil
 }

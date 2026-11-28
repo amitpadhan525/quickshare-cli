@@ -189,7 +189,7 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 		fmt.Println("Waiting for QR-paired device to appear on LAN...")
 		var matched discovery.Peer
 		var once sync.Once
-		_ = discovery.Browse(scanCtx, selfID, func(p discovery.Peer) {
+		browseErr := discovery.Browse(scanCtx, selfID, func(p discovery.Peer) {
 			if ok, decName := qrPairing.MatchEndpoint(p.QRCodeData, p.Name); ok {
 				if decName != "" {
 					p.Name = decName
@@ -206,6 +206,9 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 		if ctx.Err() != nil {
 			return discovery.Peer{}, ctx.Err()
 		}
+		if browseErr != nil {
+			return discovery.Peer{}, browseErr
+		}
 		return discovery.Peer{}, errors.New("timed out waiting for QR-paired device on LAN")
 	}
 
@@ -213,7 +216,7 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 		fmt.Printf("Scanning for Quick Share target %q (up to %s)...\n", target, waitDur)
 		var matched discovery.Peer
 		var once sync.Once
-		_ = discovery.Browse(scanCtx, selfID, func(p discovery.Peer) {
+		browseErr := discovery.Browse(scanCtx, selfID, func(p discovery.Peer) {
 			if peerMatches(p, target) {
 				once.Do(func() {
 					matched = p
@@ -226,6 +229,9 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 		}
 		if ctx.Err() != nil {
 			return discovery.Peer{}, ctx.Err()
+		}
+		if browseErr != nil {
+			return discovery.Peer{}, browseErr
 		}
 		return discovery.Peer{}, fmt.Errorf("no Quick Share device matching %q found", target)
 	}
@@ -241,7 +247,11 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 
 	fmt.Println("Found devices:")
 	for i, p := range peers {
-		fmt.Printf("  [%d] %-24s (%s, ID: %s, %v)\n", i+1, p.Name, p.DeviceType, p.EndpointID, p.Addrs())
+		name := p.Name
+		if name == "" {
+			name = "<hidden>"
+		}
+		fmt.Printf("  [%d] %-24s (%s, ID: %s, %v)\n", i+1, name, p.DeviceType, p.EndpointID, p.Addrs())
 	}
 	if len(peers) == 1 {
 		ok, err := promptYesNo(ctx, fmt.Sprintf("Send to %q? [y/N]: ", peers[0].Name))
@@ -312,9 +322,10 @@ func collectFiles(inputs []string) ([]string, error) {
 			return nil, fmt.Errorf("stat %s: %w", p, err)
 		}
 		if !st.IsDir() {
-			if st.Mode().IsRegular() {
-				addUnique(p)
+			if !st.Mode().IsRegular() {
+				return nil, fmt.Errorf("%s is not a regular file", p)
 			}
+			addUnique(p)
 			continue
 		}
 		err = filepath.WalkDir(p, func(path string, d fs.DirEntry, walkErr error) error {

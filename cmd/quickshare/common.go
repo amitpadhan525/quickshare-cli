@@ -18,8 +18,10 @@ type stdinLine struct {
 }
 
 var (
-	stdinOnce  sync.Once
-	stdinLines <-chan stdinLine
+	stdinOnce       sync.Once
+	stdinLines      <-chan stdinLine
+	progressMu      sync.Mutex
+	lastProgressLen int
 )
 
 func getStdinLines() <-chan stdinLine {
@@ -84,23 +86,34 @@ func promptYesNo(ctx context.Context, prompt string) (bool, error) {
 }
 
 func printProgress(p session.TransferProgress) {
+	var line string
 	if p.TotalBytes <= 0 {
-		fmt.Printf("\r  %-32s 100%% (%s)", truncateName(p.FileName, 32), humanBytes(p.BytesTransferred))
-		return
+		line = fmt.Sprintf("  %-32s 100%% (%s)", truncateName(p.FileName, 32), humanBytes(p.BytesTransferred))
+	} else {
+		pct := float64(p.BytesTransferred) * 100 / float64(p.TotalBytes)
+		if pct > 100 {
+			pct = 100
+		}
+		const barWidth = 24
+		filled := int(pct / 100 * barWidth)
+		if filled > barWidth {
+			filled = barWidth
+		}
+		bar := strings.Repeat("=", filled) + strings.Repeat(" ", barWidth-filled)
+		line = fmt.Sprintf("  %-24s [%s] %5.1f%% (%s / %s)",
+			truncateName(p.FileName, 24), bar, pct,
+			humanBytes(p.BytesTransferred), humanBytes(p.TotalBytes))
 	}
-	pct := float64(p.BytesTransferred) * 100 / float64(p.TotalBytes)
-	if pct > 100 {
-		pct = 100
+
+	progressMu.Lock()
+	pad := ""
+	if len(line) < lastProgressLen {
+		pad = strings.Repeat(" ", lastProgressLen-len(line))
 	}
-	const barWidth = 24
-	filled := int(pct / 100 * barWidth)
-	if filled > barWidth {
-		filled = barWidth
-	}
-	bar := strings.Repeat("=", filled) + strings.Repeat(" ", barWidth-filled)
-	fmt.Printf("\r  %-24s [%s] %5.1f%% (%s / %s)",
-		truncateName(p.FileName, 24), bar, pct,
-		humanBytes(p.BytesTransferred), humanBytes(p.TotalBytes))
+	lastProgressLen = len(line)
+	progressMu.Unlock()
+
+	fmt.Printf("\r%s%s", line, pad)
 }
 
 func truncateName(s string, max int) string {

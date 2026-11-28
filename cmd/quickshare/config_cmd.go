@@ -33,8 +33,8 @@ func runConfigCmd(args []string, cfgPathOverride string) error {
 		return nil
 
 	case "init", "reset":
-		path := cfgPathOverride
-		if path == "" {
+		path := config.ExpandHome(cfgPathOverride)
+		if strings.TrimSpace(path) == "" {
 			var err error
 			path, err = config.DefaultPath()
 			if err != nil {

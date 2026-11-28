@@ -150,6 +150,13 @@ func (c *ClientHandshake) HandleServerInit(serverInitRaw []byte) ([]byte, *Sessi
 	if err := proto.Unmarshal(serverInitRaw, &msg); err != nil {
 		return nil, nil, &HandshakeError{securegcm.Ukey2Alert_BAD_MESSAGE, err.Error()}
 	}
+	if msg.GetMessageType() == securegcm.Ukey2Message_ALERT {
+		var alert securegcm.Ukey2Alert
+		if err := proto.Unmarshal(msg.GetMessageData(), &alert); err == nil {
+			return nil, nil, fmt.Errorf("peer ukey2 alert (%s): %s", alert.GetType().String(), alert.GetErrorMessage())
+		}
+		return nil, nil, errors.New("peer sent ukey2 alert")
+	}
 	if msg.GetMessageType() != securegcm.Ukey2Message_SERVER_INIT {
 		return nil, nil, &HandshakeError{securegcm.Ukey2Alert_BAD_MESSAGE_TYPE, "expected SERVER_INIT"}
 	}
@@ -276,6 +283,9 @@ func (s *ServerHandshake) HandleClientInit(clientInitRaw []byte) ([]byte, error)
 
 // HandleClientFinish verifies the commitment and completes key derivation.
 func (s *ServerHandshake) HandleClientFinish(clientFinishRaw []byte) (*Session, error) {
+	if s.priv == nil {
+		return nil, errors.New("ukey2: HandleClientInit must be called before HandleClientFinish")
+	}
 	digest := sha512.Sum512(clientFinishRaw)
 	if subtle.ConstantTimeCompare(digest[:], s.commitment) != 1 {
 		return nil, &HandshakeError{securegcm.Ukey2Alert_BAD_MESSAGE_DATA, "client finish commitment mismatch"}
@@ -499,13 +509,13 @@ func (s *Session) DecryptMessage(secureMsgBytes []byte) ([]byte, error) {
 	}
 
 	s.recvMu.Lock()
-	s.recvSeq++
-	expectedSeq := s.recvSeq
-	s.recvMu.Unlock()
-
+	expectedSeq := s.recvSeq + 1
 	if d2d.GetSequenceNumber() != expectedSeq {
+		s.recvMu.Unlock()
 		return nil, fmt.Errorf("unexpected sequence number: got %d, want %d", d2d.GetSequenceNumber(), expectedSeq)
 	}
+	s.recvSeq = expectedSeq
+	s.recvMu.Unlock()
 	return d2d.GetMessage(), nil
 }
 

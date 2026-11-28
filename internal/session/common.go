@@ -3,7 +3,9 @@ package session
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"math"
 	"mime"
 	"net"
 	"os"
@@ -72,7 +74,35 @@ func randomBytes(n int) ([]byte, error) {
 func randomInt64() int64 {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	return int64(binary.LittleEndian.Uint64(b[:]))
+	v := int64(binary.LittleEndian.Uint64(b[:]) & math.MaxInt64)
+	if v == 0 {
+		return 1
+	}
+	return v
+}
+
+func readConnectionResponse(wc *wireConn) (*connections.OfflineFrame, error) {
+	for {
+		frame, err := wc.readOfflineFrame()
+		if err != nil {
+			return nil, err
+		}
+		ft := frame.GetV1().GetType()
+		switch ft {
+		case connections.V1Frame_CONNECTION_RESPONSE:
+			return frame, nil
+		case connections.V1Frame_KEEP_ALIVE:
+			if !frame.GetV1().GetKeepAlive().GetAck() {
+				_ = wc.sendKeepAlive(true)
+			}
+		case connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION:
+			// Ignore early bandwidth-upgrade hints when already on Wi-Fi LAN TCP.
+		case connections.V1Frame_DISCONNECTION:
+			return nil, errors.New("peer disconnected during handshake")
+		default:
+			return nil, fmt.Errorf("expected CONNECTION_RESPONSE, got %v", ft)
+		}
+	}
 }
 
 // wireConn serializes writes over a net.Conn and switches cleanly to UKEY2 encryption.
@@ -376,16 +406,35 @@ func SanitizeFilename(name string) string {
 
 // UniqueDestPath picks a non-colliding file path in dir.
 func UniqueDestPath(dir, filename string) string {
+	return uniqueDestPathExcluding(dir, filename, nil)
+}
+
+func uniqueDestPathExcluding(dir, filename string, reserved map[string]struct{}) string {
 	safe := SanitizeFilename(filename)
+	isFree := func(p string) bool {
+		if reserved != nil {
+			if _, ok := reserved[p]; ok {
+				return false
+			}
+		}
+		_, err := os.Stat(p)
+		return os.IsNotExist(err)
+	}
 	candidate := filepath.Join(dir, safe)
-	if _, err := os.Stat(candidate); os.IsNotExist(err) {
+	if isFree(candidate) {
+		if reserved != nil {
+			reserved[candidate] = struct{}{}
+		}
 		return candidate
 	}
 	ext := filepath.Ext(safe)
 	stem := strings.TrimSuffix(safe, ext)
 	for i := 1; ; i++ {
 		next := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
-		if _, err := os.Stat(next); os.IsNotExist(err) {
+		if isFree(next) {
+			if reserved != nil {
+				reserved[next] = struct{}{}
+			}
 			return next
 		}
 	}

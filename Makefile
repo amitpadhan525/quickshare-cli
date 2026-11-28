@@ -1,4 +1,4 @@
-VERSION ?= 0.1.9
+VERSION ?= 0.1.10
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: build test proto dist deb appimage clean
@@ -23,9 +23,9 @@ proto:
 
 dist:
 	mkdir -p dist
-	GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/quickshare-linux-amd64 ./cmd/quickshare
-	GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/quickshare-linux-arm64 ./cmd/quickshare
-	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/quickshare-windows-amd64.exe ./cmd/quickshare
+	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/quickshare-linux-amd64 ./cmd/quickshare
+	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/quickshare-linux-arm64 ./cmd/quickshare
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$(LDFLAGS)" -o dist/quickshare-windows-amd64.exe ./cmd/quickshare
 
 deb: dist
 	bash packaging/deb/build-deb.sh "$(VERSION)" amd64 dist/quickshare-linux-amd64 "dist/quickshare-cli_$(VERSION)_amd64.deb"

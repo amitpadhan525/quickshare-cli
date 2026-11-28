@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -33,6 +34,7 @@ func main() {
 	appCfg, cfgPath, err := config.LoadOrCreate(cfgPathOverride)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Config warning: %v (using defaults)\n", err)
+		appCfg = config.Default()
 	}
 
 	if len(args) == 0 {
@@ -61,6 +63,9 @@ func main() {
 	}
 
 	if err != nil && !errors.Is(err, context.Canceled) {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

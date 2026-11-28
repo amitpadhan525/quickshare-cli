@@ -65,11 +65,15 @@ func runInteractive(ctx context.Context, appCfg *config.Config, cfgPath string) 
 				return nil
 			}
 		case "settings":
-			if err := interactiveSettingsFlow(ctx, appCfg, cfgPath); err != nil {
+			done, err := interactiveSettingsFlow(ctx, appCfg, cfgPath)
+			if err != nil {
 				if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 					return nil
 				}
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			}
+			if done {
+				return nil
 			}
 		case "exit":
 			return nil
@@ -111,11 +115,17 @@ func interactiveSendFlow(ctx context.Context, appCfg config.Config) (bool, error
 			cfg.useQR = true
 			cfg.timeout = time.Duration(appCfg.QRTimeoutSeconds) * time.Second
 			if err := executeSend(ctx, cfg); err != nil {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
 				fmt.Fprintf(os.Stderr, "Transfer failed: %v\n", err)
 			}
 		} else {
 			fmt.Printf("Connecting to %q (%s, ID: %s)...\n", peer.Name, peer.DeviceType, peer.EndpointID)
 			if err := sendToPeer(ctx, endpointID, cfg, peer, nil); err != nil {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
 				fmt.Fprintf(os.Stderr, "Transfer failed: %v\n", err)
 			}
 		}
@@ -456,7 +466,7 @@ func interactiveReceiveFlow(ctx context.Context, appCfg config.Config) (bool, er
 	}
 }
 
-func interactiveSettingsFlow(ctx context.Context, appCfg *config.Config, cfgPath string) error {
+func interactiveSettingsFlow(ctx context.Context, appCfg *config.Config, cfgPath string) (bool, error) {
 	for {
 		sel, err := tui.SelectMenu(ctx,
 			"Quick Share Settings",
@@ -468,20 +478,21 @@ func interactiveSettingsFlow(ctx context.Context, appCfg *config.Config, cfgPath
 				{Key: "4", Label: fmt.Sprintf("port                 = %d", appCfg.Port), Value: "port"},
 				{Key: "5", Label: fmt.Sprintf("auto_accept          = %v", appCfg.AutoAccept), Value: "auto_accept"},
 				{Key: "6", Label: fmt.Sprintf("scan_timeout_seconds = %d", appCfg.ScanTimeoutSeconds), Value: "scan_timeout_seconds"},
-				{Key: "7", Label: fmt.Sprintf("save_received_text   = %v", appCfg.SaveReceivedText), Value: "save_received_text"},
-				{Key: "8", Label: fmt.Sprintf("verbose              = %v", appCfg.Verbose), Value: "verbose"},
+				{Key: "7", Label: fmt.Sprintf("qr_timeout_seconds   = %d", appCfg.QRTimeoutSeconds), Value: "qr_timeout_seconds"},
+				{Key: "8", Label: fmt.Sprintf("save_received_text   = %v", appCfg.SaveReceivedText), Value: "save_received_text"},
+				{Key: "9", Label: fmt.Sprintf("verbose              = %v", appCfg.Verbose), Value: "verbose"},
 				{Key: "0", Label: "Back to main menu", Value: "back"},
 			},
 			func(p string) (string, error) { return promptLine(ctx, p) },
 		)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
-				return nil
+				return false, nil
 			}
-			return err
+			return false, err
 		}
 		if sel == "back" || sel == "" {
-			return nil
+			return false, nil
 		}
 
 		pRes, err := tui.PromptText(ctx,
@@ -491,10 +502,10 @@ func interactiveSettingsFlow(ctx context.Context, appCfg *config.Config, cfgPath
 			func(p string) (string, error) { return promptLine(ctx, p) },
 		)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if pRes.Action == "exit" {
-			return nil
+			return true, nil
 		}
 		if pRes.Action == "back" {
 			continue

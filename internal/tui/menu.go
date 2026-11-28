@@ -82,7 +82,19 @@ func (m *menuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			}
 		case tea.KeyRunes:
-			k := strings.ToLower(msg.String())
+			k := strings.ToLower(string(msg.Runes))
+			for _, opt := range m.options {
+				if strings.ToLower(opt.Key) == k {
+					m.chosen = opt.Value
+					return m, tea.Quit
+				}
+				for _, al := range opt.Aliases {
+					if strings.ToLower(al) == k {
+						m.chosen = opt.Value
+						return m, tea.Quit
+					}
+				}
+			}
 			switch k {
 			case "k":
 				if m.cursor > 0 {
@@ -91,19 +103,6 @@ func (m *menuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "j":
 				if m.cursor < len(m.options)-1 {
 					m.cursor++
-				}
-			default:
-				for _, opt := range m.options {
-					if strings.ToLower(opt.Key) == k {
-						m.chosen = opt.Value
-						return m, tea.Quit
-					}
-					for _, al := range opt.Aliases {
-						if strings.ToLower(al) == k {
-							m.chosen = opt.Value
-							return m, tea.Quit
-						}
-					}
 				}
 			}
 		}
@@ -134,7 +133,22 @@ func (m *menuModel) View() string {
 	if m.subtitle != "" {
 		lines = append(lines, ansi.Truncate(subStyle.Render(m.subtitle), maxW, "..."))
 	}
-	for _, d := range m.details {
+	details := m.details
+	if m.height > 0 && len(details) > 0 {
+		// Reserve lines for title, subtitle, blank lines, options, and footer so lineMap Y aligns with terminal rows.
+		avail := m.height - len(m.options) - 6
+		if avail < 1 {
+			avail = 1
+		}
+		if len(details) > avail {
+			if avail > 1 {
+				details = append(append([]string(nil), details[:avail-1]...), fmt.Sprintf("  ... and %d more", len(details)-(avail-1)))
+			} else {
+				details = []string{fmt.Sprintf("  (%d items)", len(details))}
+			}
+		}
+	}
+	for _, d := range details {
 		lines = append(lines, ansi.Truncate(normalStyle.Render(d), maxW, "..."))
 	}
 	lines = append(lines, "")
@@ -192,6 +206,11 @@ func SelectMenu(ctx context.Context, title, subtitle string, options []MenuOptio
 			if strings.ToLower(opt.Key) == ans || strings.ToLower(opt.Value) == ans {
 				return opt.Value, nil
 			}
+			for _, al := range opt.Aliases {
+				if strings.ToLower(al) == ans {
+					return opt.Value, nil
+				}
+			}
 		}
 		return "", fmt.Errorf("invalid selection %q", line)
 	}
@@ -229,9 +248,9 @@ func ConfirmTransfer(ctx context.Context, title string, detailLines []string, fa
 	}
 
 	m := &menuModel{
-		title:   "Incoming Quick Share Transfer",
+		title:    "Incoming Quick Share Transfer",
 		subtitle: title,
-		details: detailLines,
+		details:  detailLines,
 		options: []MenuOption{
 			{Key: "y", Aliases: []string{"1"}, Label: "Accept Transfer", Desc: "(or press 1 / Enter)", Value: "accept"},
 			{Key: "n", Aliases: []string{"0"}, Label: "Reject Transfer", Desc: "(or press 0 / Esc)", Value: "reject"},

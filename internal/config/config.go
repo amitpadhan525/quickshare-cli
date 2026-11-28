@@ -91,12 +91,12 @@ func LoadOrCreate(path string) (Config, string, error) {
 
 	if len(strings.TrimSpace(string(data))) > 0 {
 		if err := json.Unmarshal(data, &cfg); err != nil {
-			return cfg, path, fmt.Errorf("parse config %s: %w", path, err)
+			return Default(), path, fmt.Errorf("parse config %s: %w", path, err)
 		}
 	}
 	cfg.normalize()
 	if err := cfg.Validate(); err != nil {
-		return cfg, path, fmt.Errorf("invalid config %s: %w", path, err)
+		return Default(), path, fmt.Errorf("invalid config %s: %w", path, err)
 	}
 	return cfg, path, nil
 }
@@ -208,6 +208,8 @@ func (c *Config) normalize() {
 	}
 	if strings.TrimSpace(c.DeviceType) == "" {
 		c.DeviceType = "laptop"
+	} else {
+		c.DeviceType = strings.ToLower(strings.TrimSpace(c.DeviceType))
 	}
 	if strings.TrimSpace(c.DownloadDir) == "" {
 		c.DownloadDir = DefaultDownloadDir()

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/pb/connections"
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/sharing"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 )
@@ -208,5 +209,97 @@ func TestEndToEndRejectDeletesNoFiles(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected empty destination dir after rejection, got %d files", len(entries))
+	}
+}
+
+func TestRandomInt64Positive(t *testing.T) {
+	for i := 0; i < 500; i++ {
+		if v := randomInt64(); v <= 0 {
+			t.Fatalf("randomInt64() returned non-positive %d", v)
+		}
+	}
+}
+
+func TestReadConnectionResponseSkipsControlFrames(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	defer clientConn.Close()
+
+	wcServer := newWireConn(serverConn)
+	wcClient := newWireConn(clientConn)
+
+	ver := connections.OfflineFrame_V1
+	bwuType := connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION
+
+	go func() {
+		_ = wcClient.sendKeepAlive(false)
+		_, _ = wcClient.readOfflineFrame()
+		_ = wcClient.writeOfflineFrame(&connections.OfflineFrame{
+			Version: &ver,
+			V1:      &connections.V1Frame{Type: &bwuType},
+		})
+		_ = wcClient.writeOfflineFrame(newConnectionResponseAcceptFrame())
+	}()
+
+	resp, err := readConnectionResponse(wcServer)
+	if err != nil {
+		t.Fatalf("readConnectionResponse failed: %v", err)
+	}
+	if resp.GetV1().GetConnectionResponse().GetResponse() != connections.ConnectionResponseFrame_ACCEPT {
+		t.Fatalf("expected ACCEPT response, got %v", resp.GetV1().GetConnectionResponse().GetResponse())
+	}
+}
+
+func TestEndToEndDuplicateFilenameBatch(t *testing.T) {
+	dirA := filepath.Join(t.TempDir(), "a")
+	dirB := filepath.Join(t.TempDir(), "b")
+	dstDir := t.TempDir()
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fileA := filepath.Join(dirA, "dup.txt")
+	fileB := filepath.Join(dirB, "dup.txt")
+	if err := os.WriteFile(fileA, []byte("alpha"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, []byte("bravo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	serverConn, clientConn := net.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	errCh := make(chan error, 2)
+	go func() {
+		errCh <- HandleInbound(ctx, serverConn, InboundCallbacks{OutputDir: dstDir})
+	}()
+	go func() {
+		errCh <- SendOutbound(ctx, clientConn, OutboundRequest{
+			LocalEndpointID: "Dp01",
+			LocalName:       "Sender",
+			LocalDeviceType: protocol.DeviceLaptop,
+			Files:           []string{fileA, fileB},
+		})
+	}()
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("session error: %v", err)
+		}
+	}
+
+	gotA, err := os.ReadFile(filepath.Join(dstDir, "dup.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotB, err := os.ReadFile(filepath.Join(dstDir, "dup (1).txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotA) != "alpha" || string(gotB) != "bravo" {
+		t.Fatalf("unexpected duplicate contents: gotA=%q gotB=%q", gotA, gotB)
 	}
 }

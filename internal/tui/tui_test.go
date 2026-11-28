@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -148,5 +149,55 @@ func TestDevicePickerInstantNumberAndClick(t *testing.T) {
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
 	if cmd == nil || !m.done || m.result.Action != "selected" || m.result.Peer.EndpointID != "Ab12" {
 		t.Fatalf("expected instant selection of peer 1, got done=%v result=%+v", m.done, m.result)
+	}
+}
+
+func TestPromptPasteDoesNotWrapBrackets(t *testing.T) {
+	m := &promptModel{title: "URL", width: 80}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("https://example.com"), Paste: true})
+	if m.value != "https://example.com" {
+		t.Fatalf("pasted value = %q, want https://example.com", m.value)
+	}
+}
+
+func TestDevicePickerMultiDigitSelection(t *testing.T) {
+	m := &dpModel{
+		seen:   make(map[string]int),
+		rowMap: make(map[int]int),
+	}
+	for i := 0; i < 12; i++ {
+		id := fmt.Sprintf("P%03d", i+1)
+		m.peers = append(m.peers, discovery.Peer{
+			EndpointID: id,
+			Name:       fmt.Sprintf("Device %d", i+1),
+			DeviceType: protocol.DevicePhone,
+			IPs:        []net.IP{net.ParseIP("192.168.1.25")},
+			Port:       45333,
+		})
+		m.seen[id] = i
+	}
+	_ = m.View()
+
+	// Typing '1' followed by '0' should select peer 10 (index 9), not exit.
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	if cmd != nil || m.done {
+		t.Fatalf("expected first digit '1' to wait for second digit when 12 peers exist")
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'0'}})
+	if cmd == nil || !m.done || m.result.Action != "selected" || m.result.Peer.EndpointID != "P010" {
+		t.Fatalf("expected selection of peer 10 (P010), got done=%v result=%+v", m.done, m.result)
+	}
+}
+
+func TestMenuHotkeyBeforeVimNav(t *testing.T) {
+	opts := []MenuOption{
+		{Key: "1", Label: "First", Value: "first"},
+		{Key: "j", Label: "Jump", Value: "jump"},
+	}
+	m := &menuModel{title: "Test", options: opts, lineMap: make(map[int]int)}
+	_ = m.View()
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'j'}})
+	if cmd == nil || m.chosen != "jump" {
+		t.Fatalf("expected hotkey 'j' to select option, got chosen=%q", m.chosen)
 	}
 }

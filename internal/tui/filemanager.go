@@ -109,13 +109,18 @@ func resolveStartDir(startDir string) string {
 func (m *fmModel) Init() tea.Cmd { return nil }
 
 func (m *fmModel) loadDir() {
-	m.placesMode = false
-	dirEntries, err := os.ReadDir(m.cwd)
+	m.loadDirPath(m.cwd)
+}
+
+func (m *fmModel) loadDirPath(dir string) {
+	dirEntries, err := os.ReadDir(dir)
 	if err != nil {
-		m.statusMsg = fmt.Sprintf("Cannot open %s: %v", m.cwd, err)
+		m.statusMsg = fmt.Sprintf("Cannot open %s: %v", dir, err)
 		m.statusIsErr = true
 		return
 	}
+	m.cwd = dir
+	m.placesMode = false
 
 	var dirs, files []fmEntry
 	for _, de := range dirEntries {
@@ -315,9 +320,8 @@ func (m *fmModel) triggerAction(action string) (tea.Model, tea.Cmd) {
 		}
 		parent := filepath.Dir(m.cwd)
 		if parent != m.cwd {
-			m.cwd = parent
 			m.filter = ""
-			m.loadDir()
+			m.loadDirPath(parent)
 		} else {
 			m.loadPlaces()
 		}
@@ -366,6 +370,8 @@ func (m *fmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if m.filterMode {
 			switch msg.Type {
+			case tea.KeyCtrlC:
+				return m.triggerAction("exit")
 			case tea.KeyEsc:
 				m.filterMode = false
 				m.filter = ""
@@ -378,8 +384,11 @@ func (m *fmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.filter = string(r[:len(r)-1])
 					m.applyFilter()
 				}
+			case tea.KeySpace:
+				m.filter += " "
+				m.applyFilter()
 			case tea.KeyRunes:
-				m.filter += msg.String()
+				m.filter += string(msg.Runes)
 				m.applyFilter()
 			}
 			return m, nil
@@ -421,9 +430,13 @@ func (m *fmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.triggerAction("up")
 		case tea.KeyRight:
 			if m.cursor >= 0 && m.cursor < len(m.entries) && m.entries[m.cursor].isDir {
-				m.cwd = m.entries[m.cursor].fullPath
+				ent := m.entries[m.cursor]
+				if ent.isParent && ent.fullPath == m.cwd {
+					m.loadPlaces()
+					return m, nil
+				}
 				m.filter = ""
-				m.loadDir()
+				m.loadDirPath(ent.fullPath)
 			}
 		case tea.KeySpace:
 			if m.cursor >= 0 && m.cursor < len(m.entries) {
@@ -448,9 +461,8 @@ func (m *fmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				if ent.isDir {
-					m.cwd = ent.fullPath
 					m.filter = ""
-					m.loadDir()
+					m.loadDirPath(ent.fullPath)
 					return m, nil
 				}
 				return m.triggerAction("send")
@@ -532,9 +544,8 @@ func (m *fmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						return m, nil
 					}
 					if ent.isDir {
-						m.cwd = ent.fullPath
 						m.filter = ""
-						m.loadDir()
+						m.loadDirPath(ent.fullPath)
 						return m, nil
 					}
 					if doubleClick {
@@ -702,6 +713,12 @@ func truncateLabel(s string, max int) string {
 	r := []rune(s)
 	if len(r) <= max {
 		return s
+	}
+	if max <= 3 {
+		if max <= 0 {
+			return ""
+		}
+		return string(r[:max])
 	}
 	return string(r[:max-3]) + "..."
 }

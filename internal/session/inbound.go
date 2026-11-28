@@ -55,8 +55,11 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 	defer wc.close()
 
 	go func() {
-		<-ctx.Done()
-		wc.close()
+		select {
+		case <-ctx.Done():
+			wc.close()
+		case <-wc.closedCh:
+		}
 	}()
 
 	// 1. ConnectionRequest
@@ -116,12 +119,8 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 	}
 
 	// 4. Plaintext ConnectionResponse exchange
-	respFrame, err := wc.readOfflineFrame()
-	if err != nil {
+	if _, err := readConnectionResponse(wc); err != nil {
 		return fmt.Errorf("read ConnectionResponse: %w", err)
-	}
-	if respFrame.GetV1().GetType() != connections.V1Frame_CONNECTION_RESPONSE {
-		return fmt.Errorf("expected CONNECTION_RESPONSE, got %v", respFrame.GetV1().GetType())
 	}
 	if err := wc.writeOfflineFrame(newConnectionResponseAcceptFrame()); err != nil {
 		return fmt.Errorf("write ConnectionResponse: %w", err)
@@ -135,7 +134,11 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 	go func() {
 		for {
 			f, err := wc.readOfflineFrame()
-			framesCh <- readResult{frame: f, err: err}
+			select {
+			case framesCh <- readResult{frame: f, err: err}:
+			case <-wc.closedCh:
+				return
+			}
 			if err != nil {
 				return
 			}
@@ -237,6 +240,7 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 	}
 
 	filesByPayload := make(map[int64]*incomingFileState)
+	reservedPaths := make(map[string]struct{})
 	var textPayloadID int64
 	var textKind sharing.TextMetadata_Type
 	var textTitle string
@@ -245,29 +249,45 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 	switch {
 	case len(intro.GetFileMetadata()) > 0 && len(intro.GetTextMetadata()) == 0:
 		for _, fm := range intro.GetFileMetadata() {
-			dest := UniqueDestPath(outDir, fm.GetName())
+			if fm.GetSize() < 0 {
+				_ = wc.sendSharingFrame(newSharingResponseFrame(sharing.ConnectionResponseFrame_REJECT))
+				wc.sendDisconnection()
+				return fmt.Errorf("invalid negative file size %d for %q", fm.GetSize(), fm.GetName())
+			}
+			pid := fm.GetPayloadId()
+			if _, exists := filesByPayload[pid]; exists {
+				_ = wc.sendSharingFrame(newSharingResponseFrame(sharing.ConnectionResponseFrame_REJECT))
+				wc.sendDisconnection()
+				return fmt.Errorf("duplicate payload id %d in introduction", pid)
+			}
+			dest := uniqueDestPathExcluding(outDir, fm.GetName(), reservedPaths)
 			item := FileItem{
 				Name:      filepath.Base(dest),
 				Size:      fm.GetSize(),
 				MimeType:  fm.GetMimeType(),
-				PayloadID: fm.GetPayloadId(),
+				PayloadID: pid,
 				DestPath:  dest,
 			}
 			offer.Files = append(offer.Files, item)
-			filesByPayload[fm.GetPayloadId()] = &incomingFileState{item: item}
+			filesByPayload[pid] = &incomingFileState{item: item}
 		}
-	case len(intro.GetTextMetadata()) == 1:
+	case len(intro.GetTextMetadata()) == 1 && len(intro.GetFileMetadata()) == 0:
 		tm := intro.GetTextMetadata()[0]
+		if tm.GetSize() < 0 {
+			_ = wc.sendSharingFrame(newSharingResponseFrame(sharing.ConnectionResponseFrame_REJECT))
+			wc.sendDisconnection()
+			return fmt.Errorf("invalid negative text size %d", tm.GetSize())
+		}
 		offer.IsText = true
 		offer.TextTitle = tm.GetTextTitle()
 		offer.TextType = tm.GetType()
 		textPayloadID = tm.GetPayloadId()
 		textKind = tm.GetType()
 		textTitle = tm.GetTextTitle()
-		if tm.GetType() == sharing.TextMetadata_TEXT && cb.OnText == nil {
+		if cb.OnText == nil {
 			saveTextAsFile = true
 			name := fmt.Sprintf("quickshare-%s.txt", time.Now().Format("2006-01-02-150405"))
-			dest := UniqueDestPath(outDir, name)
+			dest := uniqueDestPathExcluding(outDir, name, reservedPaths)
 			item := FileItem{
 				Name:      filepath.Base(dest),
 				Size:      tm.GetSize(),
@@ -421,6 +441,12 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 					}
 					waitingForText = false
 				} else if st, ok := filesByPayload[pid]; ok {
+					if st.done || st.file == nil {
+						return fmt.Errorf("unexpected duplicate payload data for %s", st.item.Name)
+					}
+					if int64(len(data)) > st.item.Size {
+						return fmt.Errorf("file %s exceeds declared size %d", st.item.Name, st.item.Size)
+					}
 					if _, err := st.file.Write(data); err != nil {
 						return err
 					}
@@ -452,6 +478,9 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 				st, ok := filesByPayload[pid]
 				if !ok {
 					return fmt.Errorf("unknown file payload id %d", pid)
+				}
+				if st.done || st.file == nil {
+					return fmt.Errorf("unexpected duplicate chunk for completed file %s", st.item.Name)
 				}
 				if chunk.GetOffset() != st.written {
 					return fmt.Errorf("invalid chunk offset %d for %s (expected %d)", chunk.GetOffset(), st.item.Name, st.written)
@@ -534,17 +563,29 @@ func appendBytesChunk(bufs map[int64][]byte, pt *connections.PayloadTransferFram
 	hdr := pt.GetPayloadHeader()
 	chunk := pt.GetPayloadChunk()
 	pid := hdr.GetId()
-	if hdr.GetTotalSize() > protocol.MaxFrameSize {
+	if hdr.GetTotalSize() < 0 || hdr.GetTotalSize() > protocol.MaxFrameSize {
 		delete(bufs, pid)
-		return false, nil, fmt.Errorf("bytes payload %d too large (%d bytes)", pid, hdr.GetTotalSize())
+		return false, nil, fmt.Errorf("bytes payload %d invalid size (%d bytes)", pid, hdr.GetTotalSize())
+	}
+	if _, exists := bufs[pid]; !exists && len(bufs) >= 64 {
+		return false, nil, errors.New("too many concurrent incomplete bytes payloads")
 	}
 	buf := bufs[pid]
 	if chunk.GetOffset() != int64(len(buf)) {
 		delete(bufs, pid)
 		return false, nil, fmt.Errorf("unexpected bytes offset %d (expected %d)", chunk.GetOffset(), len(buf))
 	}
-	if len(chunk.GetBody()) > 0 {
-		buf = append(buf, chunk.GetBody()...)
+	body := chunk.GetBody()
+	if int64(len(buf))+int64(len(body)) > protocol.MaxFrameSize {
+		delete(bufs, pid)
+		return false, nil, fmt.Errorf("bytes payload %d exceeds max frame size", pid)
+	}
+	if hdr.GetTotalSize() > 0 && int64(len(buf))+int64(len(body)) > hdr.GetTotalSize() {
+		delete(bufs, pid)
+		return false, nil, fmt.Errorf("bytes payload %d exceeds declared total size %d", pid, hdr.GetTotalSize())
+	}
+	if len(body) > 0 {
+		buf = append(buf, body...)
 		bufs[pid] = buf
 	}
 	if (chunk.GetFlags() & 1) != 0 {
