@@ -40,6 +40,11 @@ func TestPeerAddrsAndMerge(t *testing.T) {
 	if len(merged.IPs) != 5 {
 		t.Fatalf("expected 5 merged unique IPs, got %d", len(merged.IPs))
 	}
+
+	pLive := Peer{EndpointID: "Ab12", ViaBLE: true, Live: true}
+	if !p1.Merge(pLive).Live || !pLive.Merge(p1).Live {
+		t.Fatalf("expected Merge to preserve Live=true in both directions")
+	}
 }
 
 func TestParseServiceEntry(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/connections"
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/sharing"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
+	"github.com/amitpadhan525/quickshare-cli/internal/ukey2"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -541,10 +543,10 @@ func TestHotspotUpgradeTargetsAndFrames(t *testing.T) {
 		t.Fatalf("expected fallback hotspot gateway 192.168.43.1:43210, got %v", targetsFallback)
 	}
 
-	// 2. WifiHotspot upgrade path frame encodes both gateway/port and address_candidates.
-	hsFrame := newWifiHotspotUpgradePathFrame(ssid, pass, "10.42.0.1", 5555)
+	// 2. WifiHotspot upgrade path frame encodes gateway/port/frequency and address_candidates.
+	hsFrame := newWifiHotspotUpgradePathFrame(ssid, pass, "10.42.0.1", 5555, 2437)
 	hsCred := hsFrame.GetV1().GetBandwidthUpgradeNegotiation().GetUpgradePathInfo().GetWifiHotspotCredentials()
-	if hsCred.GetGateway() != "10.42.0.1" || hsCred.GetPort() != 5555 || len(hsCred.GetAddressCandidates()) != 1 {
+	if hsCred.GetGateway() != "10.42.0.1" || hsCred.GetPort() != 5555 || hsCred.GetFrequency() != 2437 || len(hsCred.GetAddressCandidates()) != 1 {
 		t.Fatalf("unexpected hotspot frame creds: %+v", hsCred)
 	}
 
@@ -561,5 +563,336 @@ func TestHotspotUpgradeTargetsAndFrames(t *testing.T) {
 	}
 	if sameSubnet24(net.ParseIP("10.119.208.31"), net.ParseIP("192.168.43.10")) {
 		t.Fatalf("expected different /24 subnets to return false")
+	}
+}
+
+type mockBTAddr string
+
+func (m mockBTAddr) Network() string { return "bluetooth" }
+func (m mockBTAddr) String() string  { return string(m) }
+
+type mockBTConn struct {
+	net.Conn
+}
+
+func (c mockBTConn) LocalAddr() net.Addr  { return mockBTAddr("00:00:00:00:00:01") }
+func (c mockBTConn) RemoteAddr() net.Addr { return mockBTAddr("00:00:00:00:00:02") }
+
+func TestDisableEncryptionOnPriorAndUpgradedChannel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Complete real UKEY2 handshake so prior-channel frames require valid UKEY2 encryption.
+	priorS, priorC := net.Pipe()
+	defer priorS.Close()
+	defer priorC.Close()
+
+	wcS := newWireConn(priorS)
+	wcC := newWireConn(mockBTConn{Conn: priorC})
+	defer wcS.close()
+	defer wcC.close()
+
+	if !wcC.isLowBandwidth() {
+		t.Fatalf("expected bluetooth conn to report isLowBandwidth=true before upgrade")
+	}
+
+	hsDone := make(chan error, 1)
+	go func() {
+		srvHS := ukey2.NewServerHandshake()
+		ci, err := protocol.ReadFrame(priorS)
+		if err != nil {
+			hsDone <- err
+			return
+		}
+		si, err := srvHS.HandleClientInit(ci)
+		if err != nil {
+			hsDone <- err
+			return
+		}
+		if err := protocol.WriteFrame(priorS, si); err != nil {
+			hsDone <- err
+			return
+		}
+		cf, err := protocol.ReadFrame(priorS)
+		if err != nil {
+			hsDone <- err
+			return
+		}
+		sess, err := srvHS.HandleClientFinish(cf)
+		if err != nil {
+			hsDone <- err
+			return
+		}
+		wcS.enableEncryption(sess)
+		hsDone <- nil
+	}()
+
+	cliHS, ciRaw, err := ukey2.NewClientHandshake()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.WriteFrame(priorC, ciRaw); err != nil {
+		t.Fatal(err)
+	}
+	siRaw, err := protocol.ReadFrame(priorC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfRaw, cliSess, err := cliHS.HandleServerInit(siRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := protocol.WriteFrame(priorC, cfRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-hsDone; err != nil {
+		t.Fatal(err)
+	}
+	wcC.enableEncryption(cliSess)
+
+	// Simulated WPA2 upgraded channel where supports_disabling_encryption == true.
+	upgS, upgC := net.Pipe()
+	defer upgS.Close()
+	defer upgC.Close()
+
+	// Drain LAST_WRITE_TO_PRIOR_CHANNEL from client on priorS while commit runs.
+	lastCh := make(chan *connections.OfflineFrame, 1)
+	go func() {
+		f, _ := wcS.readOfflineFrame()
+		lastCh <- f
+	}()
+	if err := wcC.commitWriterUpgradeWithOptions(upgC, true); err != nil {
+		t.Fatalf("commitWriterUpgradeWithOptions: %v", err)
+	}
+	lastF := <-lastCh
+	if lastF.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() != connections.BandwidthUpgradeNegotiationFrame_LAST_WRITE_TO_PRIOR_CHANNEL {
+		t.Fatalf("expected LAST_WRITE_TO_PRIOR_CHANNEL")
+	}
+
+	// Simulate server replying LAST_WRITE + SAFE_TO_CLOSE (STILL UKEY2 encrypted on prior).
+	safeAckCh := make(chan *connections.OfflineFrame, 1)
+	go func() {
+		// Server reads client's SAFE_TO_CLOSE_PRIOR_CHANNEL (still UKEY2-encrypted!), then best-effort plaintext DISCONNECTION.
+		f, _ := wcS.readOfflineFrame()
+		safeAckCh <- f
+		// Read plaintext DISCONNECTION written on prior by completeReaderUpgrade.
+		rawDisc, rErr := protocol.ReadFrame(priorS)
+		if rErr == nil {
+			var df connections.OfflineFrame
+			if protoUnmarshalHelper(rawDisc, &df) == nil && df.GetV1().GetType() != connections.V1Frame_DISCONNECTION {
+				t.Errorf("expected plaintext DISCONNECTION on closed prior socket, got %v", df.GetV1().GetType())
+			}
+		}
+	}()
+
+	srvLast := newBandwidthUpgradeEventFrame(connections.BandwidthUpgradeNegotiationFrame_LAST_WRITE_TO_PRIOR_CHANNEL)
+	upgStateC := &upgradeState{localID: "C001", allowWifiAP: true}
+	upgStateC.handleFrame(ctx, wcC, srvLast)
+
+	gotSafe := <-safeAckCh
+	if gotSafe.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() != connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL {
+		t.Fatalf("expected encrypted SAFE_TO_CLOSE_PRIOR_CHANNEL on prior, got %+v", gotSafe)
+	}
+
+	// Server sends encrypted SAFE_TO_CLOSE_PRIOR_CHANNEL to trigger reader upgrade & encryption disable.
+	go func() {
+		_ = wcS.writeOfflineFrame(newBandwidthUpgradeEventFrame(connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL))
+	}()
+	sf, err := wcC.readOfflineFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgStateC.handleFrame(ctx, wcC, sf)
+
+	if wcC.isLowBandwidth() {
+		t.Fatalf("expected isLowBandwidth=false after upgrade completion")
+	}
+
+	// Verify next write on upgC is PLAINTEXT (raw protobuf, readable directly via protocol.ReadFrame).
+	readPlainCh := make(chan []byte, 1)
+	go func() {
+		b, _ := protocol.ReadFrame(upgS)
+		readPlainCh <- b
+	}()
+	if err := wcC.sendKeepAlive(true); err != nil {
+		t.Fatalf("sendKeepAlive on unencrypted upgraded socket: %v", err)
+	}
+	rawPlain := <-readPlainCh
+	var ka connections.OfflineFrame
+	if err := protoUnmarshalHelper(rawPlain, &ka); err != nil {
+		t.Fatalf("expected plaintext OfflineFrame after disableEncryption, got unmarshal err %v", err)
+	}
+	if ka.GetV1().GetType() != connections.V1Frame_KEEP_ALIVE {
+		t.Fatalf("expected KEEP_ALIVE, got %v", ka.GetV1().GetType())
+	}
+}
+
+func TestSendOutboundBluetoothChunkLimitAndMetadata(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tmpFile := filepath.Join(t.TempDir(), "ble-test.bin")
+	payloadData := bytes.Repeat([]byte("Q"), 10*1024)
+	if err := os.WriteFile(tmpFile, payloadData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srvRaw, cliRaw := net.Pipe()
+	defer srvRaw.Close()
+	defer cliRaw.Close()
+
+	srvConn := mockBTConn{Conn: srvRaw}
+	cliConn := mockBTConn{Conn: cliRaw}
+
+	var sawReqMeta *connections.MediumMetadata
+	var maxChunk int
+	recvDone := make(chan error, 1)
+
+	go func() {
+		defer close(recvDone)
+		wc := newWireConn(srvConn)
+		defer wc.close()
+
+		reqF, err := wc.readOfflineFrame()
+		if err != nil {
+			recvDone <- err
+			return
+		}
+		sawReqMeta = reqF.GetV1().GetConnectionRequest().GetMediumMetadata()
+
+		ci, err := wc.readFrame()
+		if err != nil {
+			recvDone <- err
+			return
+		}
+		srvHS := ukey2.NewServerHandshake()
+		si, err := srvHS.HandleClientInit(ci)
+		if err != nil {
+			recvDone <- err
+			return
+		}
+		if err := wc.writeRaw(si); err != nil {
+			recvDone <- err
+			return
+		}
+		cf, err := wc.readFrame()
+		if err != nil {
+			recvDone <- err
+			return
+		}
+		sess, err := srvHS.HandleClientFinish(cf)
+		if err != nil {
+			recvDone <- err
+			return
+		}
+
+		if _, err := wc.readOfflineFrame(); err != nil {
+			recvDone <- err
+			return
+		}
+		if err := wc.writeOfflineFrame(newConnectionResponseAcceptFrame()); err != nil {
+			recvDone <- err
+			return
+		}
+		wc.enableEncryption(sess)
+
+		bytesBufs := make(map[int64][]byte)
+		readSharing := func() (*sharing.Frame, error) {
+			for {
+				f, err := wc.readOfflineFrame()
+				if err != nil {
+					return nil, err
+				}
+				if f.GetV1().GetType() != connections.V1Frame_PAYLOAD_TRANSFER {
+					continue
+				}
+				pt := f.GetV1().GetPayloadTransfer()
+				if done, b, err := appendBytesChunk(bytesBufs, pt); err != nil {
+					return nil, err
+				} else if done {
+					var sf sharing.Frame
+					if err := protoUnmarshalHelper(b, &sf); err != nil {
+						return nil, err
+					}
+					return &sf, nil
+				}
+			}
+		}
+
+		if _, err := readSharing(); err != nil {
+			recvDone <- err
+			return
+		}
+		pke, _ := newPairedKeyEncryptionFrame(nil)
+		if err := wc.sendSharingFrame(pke); err != nil {
+			recvDone <- err
+			return
+		}
+		if _, err := readSharing(); err != nil {
+			recvDone <- err
+			return
+		}
+		if err := wc.sendSharingFrame(newPairedKeyResultUnableFrame()); err != nil {
+			recvDone <- err
+			return
+		}
+		if _, err := readSharing(); err != nil {
+			recvDone <- err
+			return
+		}
+		if err := wc.sendSharingFrame(newSharingResponseFrame(sharing.ConnectionResponseFrame_ACCEPT)); err != nil {
+			recvDone <- err
+			return
+		}
+
+		var assembled []byte
+		for {
+			f, err := wc.readOfflineFrame()
+			if err != nil {
+				recvDone <- err
+				return
+			}
+			if f.GetV1().GetType() != connections.V1Frame_PAYLOAD_TRANSFER {
+				continue
+			}
+			pt := f.GetV1().GetPayloadTransfer()
+			if pt.GetPayloadHeader().GetType() != connections.PayloadTransferFrame_PayloadHeader_FILE {
+				continue
+			}
+			chunk := pt.GetPayloadChunk().GetBody()
+			if len(chunk) > maxChunk {
+				maxChunk = len(chunk)
+			}
+			assembled = append(assembled, chunk...)
+			if pt.GetPayloadChunk().GetFlags()&1 != 0 {
+				break
+			}
+		}
+		if !bytes.Equal(assembled, payloadData) {
+			recvDone <- fmt.Errorf("file mismatch: got %d bytes", len(assembled))
+			return
+		}
+		_ = wc.sendDisconnectionFrame(false, false)
+	}()
+
+	err := SendOutbound(ctx, cliConn, OutboundRequest{
+		LocalEndpointID:  "SND1",
+		LocalName:        "Sender",
+		LocalDeviceType:  protocol.DeviceLaptop,
+		Files:            []string{tmpFile},
+		AllowWifiUpgrade: false,
+	})
+	if err != nil {
+		t.Fatalf("SendOutbound over mock BT: %v", err)
+	}
+	if rErr := <-recvDone; rErr != nil {
+		t.Fatalf("receiver goroutine: %v", rErr)
+	}
+	if maxChunk == 0 || maxChunk > lowBandwidthFileChunkSize {
+		t.Fatalf("expected BT chunk size <= %d, got %d", lowBandwidthFileChunkSize, maxChunk)
+	}
+	// Re-verify MediumMetadata when AllowWifiUpgrade=true.
+	if sawReqMeta != nil && sawReqMeta.GetMediumRole() != nil && sawReqMeta.GetMediumRole().GetSupportWifiDirectGroupOwner() {
+		t.Fatalf("did not expect Wi-Fi GO capability when AllowWifiUpgrade=false")
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +45,14 @@ type ScannedPeer struct {
 	HasBLEAddr     bool
 	BLEPSM         uint16
 	BLEPath        string
+	Live           bool
+}
+
+// ReceiverAdvOptions configures BLE 0xFEF3 receiver advertising and optional Weave GATT transport.
+type ReceiverAdvOptions struct {
+	PSM          uint16
+	IncludeBTMAC bool
+	OnWeaveConn  func(net.Conn)
 }
 
 type slot0CacheEntry struct {
@@ -126,13 +135,26 @@ func StartReceiverAdvert(ctx context.Context, endpointID string, info *protocol.
 // optionally advertising an LE CoC L2CAP PSM for offline connections, returning the cleanup
 // function and raw Slot-0 advertisement bytes.
 func StartReceiverAdvertWithPSM(ctx context.Context, endpointID string, info *protocol.EndpointInfo, psm uint16) (func(), []byte, error) {
+	return StartReceiverAdvertWithOptions(ctx, endpointID, info, ReceiverAdvOptions{
+		PSM:          psm,
+		IncludeBTMAC: true,
+	})
+}
+
+// StartReceiverAdvertWithOptions publishes a Quick Share 0xFEF3 BLE receiver with full GATT
+// (Slot-0 + optional Weave 0101/0102 characteristics), automatic advertisement cycling after
+// peer connections, and fast advertising intervals when supported by BlueZ.
+func StartReceiverAdvertWithOptions(ctx context.Context, endpointID string, info *protocol.EndpointInfo, opts ReceiverAdvOptions) (func(), []byte, error) {
 	conn, adapterPath, maxLen, err := findBluezAdapter()
 	if err != nil {
 		return nil, nil, err
 	}
 
-	btMAC, _ := LocalAdapterMAC()
-	fullSD, err := ReceiverServiceDataWithPSM(endpointID, info, btMAC, psm)
+	var btMAC [6]byte
+	if opts.IncludeBTMAC {
+		btMAC, _ = LocalAdapterMAC()
+	}
+	fullSD, err := ReceiverServiceDataWithPSM(endpointID, info, btMAC, opts.PSM)
 	if err != nil {
 		_ = conn.Close()
 		return nil, nil, err
@@ -143,41 +165,59 @@ func StartReceiverAdvertWithPSM(ctx context.Context, endpointID string, info *pr
 	svcPath := dbus.ObjectPath(fmt.Sprintf("%s/service0", appRoot))
 	chrPath := dbus.ObjectPath(fmt.Sprintf("%s/service0/char0", appRoot))
 
+	cycleCh := make(chan struct{}, 1)
+	triggerCycle := func() {
+		select {
+		case cycleCh <- struct{}{}:
+		default:
+		}
+	}
+	var pendingCycleMu sync.Mutex
+	pendingCycle := make(map[dbus.ObjectPath]bool)
+	scheduleCycleAfterPeerGone := func(devPath dbus.ObjectPath) {
+		if devPath == "" {
+			go func() {
+				time.Sleep(1500 * time.Millisecond)
+				triggerCycle()
+			}()
+			return
+		}
+		pendingCycleMu.Lock()
+		if pendingCycle[devPath] {
+			pendingCycleMu.Unlock()
+			return
+		}
+		pendingCycle[devPath] = true
+		pendingCycleMu.Unlock()
+		go func() {
+			defer func() {
+				pendingCycleMu.Lock()
+				delete(pendingCycle, devPath)
+				pendingCycleMu.Unlock()
+			}()
+			deadline := time.Now().Add(15 * time.Second)
+			for time.Now().Before(deadline) {
+				if ctx.Err() != nil {
+					return
+				}
+				v, err := conn.Object(bluezService, devPath).GetProperty(bluezDeviceIface + ".Connected")
+				if err != nil {
+					break
+				}
+				if connected, _ := v.Value().(bool); !connected {
+					break
+				}
+				time.Sleep(450 * time.Millisecond)
+			}
+			triggerCycle()
+		}()
+	}
+
 	appRegistered := false
 	mgr := conn.Object(bluezService, adapterPath)
-	if err := exportSlot0GattApp(conn, appRoot, svcPath, chrPath, fullSD); err == nil {
+	if err := exportReceiverGattApp(conn, appRoot, svcPath, chrPath, fullSD, scheduleCycleAfterPeerGone, opts.OnWeaveConn); err == nil {
 		if call := mgr.CallWithContext(ctx, bluezGattMgrIface+".RegisterApplication", 0, appRoot, map[string]dbus.Variant{}); call.Err == nil {
 			appRegistered = true
-		}
-	}
-
-	var advPaths []dbus.ObjectPath
-	registerAdv := func(suffix string, advType string, sd []byte) error {
-		advPath := dbus.ObjectPath(fmt.Sprintf("/com/quickshare/rx/%d/%s", id, suffix))
-		adv := &leAdvertisement{
-			advType:      advType,
-			serviceUUIDs: []string{QuickShareUUID},
-			serviceData: map[string]dbus.Variant{
-				QuickShareUUID: dbus.MakeVariant(sd),
-			},
-		}
-		if err := exportAdvertisement(conn, advPath, adv); err != nil {
-			return err
-		}
-		call := mgr.CallWithContext(ctx, bluezAdvMgrIface+".RegisterAdvertisement", 0, advPath, map[string]dbus.Variant{})
-		if call.Err != nil {
-			_ = conn.Export(nil, advPath, bluezAdvIface)
-			_ = conn.Export(nil, advPath, "org.freedesktop.DBus.Properties")
-			return call.Err
-		}
-		advPaths = append(advPaths, advPath)
-		return nil
-	}
-
-	extOK := false
-	if maxLen == 0 || int(maxLen) >= len(fullSD)+10 {
-		if err := registerAdv("ext", "broadcast", fullSD); err == nil {
-			extOK = true
 		}
 	}
 
@@ -185,39 +225,125 @@ func StartReceiverAdvertWithPSM(ctx context.Context, endpointID string, info *pr
 	if appRegistered {
 		hdrType = "peripheral"
 	}
-	// Keep extended=false (0x41) on the connectable peripheral header so Android/Samsung phones
-	// read Slot-0 GATT directly on this RPA MAC rather than waiting for an extended packet on a separate MAC.
-	hdrSD := ReceiverHeaderWithPSM(fullSD, false, psm)
-	hdrErr := registerAdv("hdr", hdrType, hdrSD)
-	if !extOK && hdrErr != nil {
+	// Keep extended=false on the connectable peripheral header so Android reads Slot-0 directly.
+	hdrSD := ReceiverHeaderWithPSM(fullSD, false, opts.PSM)
+
+	registerSet := func() ([]dbus.ObjectPath, error) {
+		var paths []dbus.ObjectPath
+		registerOne := func(suffix, advType string, sd []byte, fast bool) error {
+			advPath := dbus.ObjectPath(fmt.Sprintf("/com/quickshare/rx/%d/%s/%d", id, suffix, advSeq.Add(1)))
+			adv := &leAdvertisement{
+				advType:      advType,
+				serviceUUIDs: []string{QuickShareUUID},
+				serviceData: map[string]dbus.Variant{
+					QuickShareUUID: dbus.MakeVariant(sd),
+				},
+				discoverable: advType == "peripheral",
+				minMs:        100,
+				maxMs:        150,
+				useIntervals: fast,
+			}
+			if err := exportAdvertisement(conn, advPath, adv); err != nil {
+				return err
+			}
+			call := mgr.CallWithContext(ctx, bluezAdvMgrIface+".RegisterAdvertisement", 0, advPath, map[string]dbus.Variant{})
+			if call.Err != nil {
+				_ = conn.Export(nil, advPath, bluezAdvIface)
+				_ = conn.Export(nil, advPath, "org.freedesktop.DBus.Properties")
+				return call.Err
+			}
+			paths = append(paths, advPath)
+			return nil
+		}
+
+		if maxLen == 0 || int(maxLen) >= len(fullSD)+10 {
+			if err := registerOne("ext", "broadcast", fullSD, true); err != nil {
+				_ = registerOne("ext", "broadcast", fullSD, false)
+			}
+		}
+		if err := registerOne("hdr", hdrType, hdrSD, true); err != nil {
+			if err2 := registerOne("hdr", hdrType, hdrSD, false); err2 != nil && len(paths) == 0 {
+				return nil, fmt.Errorf("register 0xFEF3 BLE receiver advertisement: %w", err2)
+			}
+		}
+		if len(paths) == 0 {
+			return nil, errors.New("no 0xFEF3 BLE advertisement instance accepted by BlueZ")
+		}
+		return paths, nil
+	}
+
+	unregisterSet := func(paths []dbus.ObjectPath) {
+		for _, ap := range paths {
+			_ = mgr.Call(bluezAdvMgrIface+".UnregisterAdvertisement", 0, ap).Err
+			_ = conn.Export(nil, ap, bluezAdvIface)
+			_ = conn.Export(nil, ap, "org.freedesktop.DBus.Properties")
+		}
+	}
+
+	advPaths, regErr := registerSet()
+	if regErr != nil {
 		if appRegistered {
 			_ = mgr.Call(bluezGattMgrIface+".UnregisterApplication", 0, appRoot).Err
 		}
 		_ = conn.Close()
-		return nil, nil, fmt.Errorf("register 0xFEF3 BLE receiver advertisement: %w", hdrErr)
+		return nil, nil, regErr
 	}
 
+	var advMu sync.Mutex
 	var once sync.Once
 	doneCh := make(chan struct{})
 	stop := func() {
 		once.Do(func() {
 			close(doneCh)
-			for _, ap := range advPaths {
-				_ = mgr.Call(bluezAdvMgrIface+".UnregisterAdvertisement", 0, ap).Err
-				_ = conn.Export(nil, ap, bluezAdvIface)
-				_ = conn.Export(nil, ap, "org.freedesktop.DBus.Properties")
-			}
+			advMu.Lock()
+			unregisterSet(advPaths)
+			advPaths = nil
+			advMu.Unlock()
 			if appRegistered {
 				_ = mgr.Call(bluezGattMgrIface+".UnregisterApplication", 0, appRoot).Err
 			}
 			_ = conn.Close()
 		})
 	}
+
+	// Re-register consumed peripheral advertising instances cleanly after peer disconnects.
 	go func() {
-		select {
-		case <-ctx.Done():
-			stop()
-		case <-doneCh:
+		for {
+			select {
+			case <-ctx.Done():
+				stop()
+				return
+			case <-doneCh:
+				return
+			case <-cycleCh:
+				advMu.Lock()
+				old := advPaths
+				advPaths = nil
+				unregisterSet(old)
+				advMu.Unlock()
+
+				select {
+				case <-ctx.Done():
+					stop()
+					return
+				case <-doneCh:
+					return
+				case <-time.After(1200 * time.Millisecond):
+				}
+
+				nextPaths, err := registerSet()
+				if err != nil {
+					continue
+				}
+				advMu.Lock()
+				select {
+				case <-doneCh:
+					unregisterSet(nextPaths)
+				default:
+					advPaths = nextPaths
+				}
+				advMu.Unlock()
+			}
 		}
 	}()
 	return stop, fullSD, nil
@@ -358,7 +484,7 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 		_ = adapter.CallWithContext(stopCtx, bluezAdapterIface+".StopDiscovery", 0).Err
 	}()
 
-	handleServiceData := func(devPath dbus.ObjectPath, svcData map[string]dbus.Variant, addrStr, addrType string) {
+	handleServiceData := func(devPath dbus.ObjectPath, svcData map[string]dbus.Variant, addrStr, addrType string, live bool) {
 		rawVar, ok := svcData[QuickShareUUID]
 		if !ok {
 			rawVar, ok = svcData[strings.ToUpper(QuickShareUUID)]
@@ -394,6 +520,7 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 					HasBLEAddr:     hasBLEMAC,
 					BLEPSM:         parsed.BLEPSM,
 					BLEPath:        string(devPath),
+					Live:           live,
 				}
 				if !sp.HasBTAddr && addrType == "public" && hasBLEMAC {
 					sp.BTAddr = bleMAC
@@ -430,6 +557,7 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 						HasBLEAddr:     hasBLEMAC,
 						BLEPSM:         psm,
 						BLEPath:        string(devPath),
+						Live:           live,
 					}
 					if !sp.HasBTAddr && cached.pubMAC != ([6]byte{}) {
 						sp.BTAddr = cached.pubMAC
@@ -486,6 +614,7 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 					HasBLEAddr:     hasBLEMAC,
 					BLEPSM:         psm,
 					BLEPath:        string(devPath),
+					Live:           live,
 				}
 				if !sp.HasBTAddr && pubMAC != ([6]byte{}) {
 					sp.BTAddr = pubMAC
@@ -504,7 +633,8 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 				if sd, ok := props["ServiceData"].Value().(map[string]dbus.Variant); ok {
 					addrStr, _ := props["Address"].Value().(string)
 					addrType, _ := props["AddressType"].Value().(string)
-					handleServiceData(p, sd, addrStr, addrType)
+					_, hasRSSI := props["RSSI"]
+					handleServiceData(p, sd, addrStr, addrType, hasRSSI)
 				}
 			}
 		}
@@ -527,7 +657,8 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 						if sd, ok := props["ServiceData"].Value().(map[string]dbus.Variant); ok {
 							addrStr, _ := props["Address"].Value().(string)
 							addrType, _ := props["AddressType"].Value().(string)
-							handleServiceData(devPath, sd, addrStr, addrType)
+							_, hasRSSI := props["RSSI"]
+							handleServiceData(devPath, sd, addrStr, addrType, hasRSSI)
 						}
 					}
 				}
@@ -549,7 +680,13 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 							if v, err := dev.GetProperty(bluezDeviceIface + ".AddressType"); err == nil {
 								addrType, _ = v.Value().(string)
 							}
-							handleServiceData(sig.Path, sd, addrStr, addrType)
+							_, hasRSSI := changed["RSSI"]
+							if !hasRSSI {
+								if _, err := dev.GetProperty(bluezDeviceIface + ".RSSI"); err == nil {
+									hasRSSI = true
+								}
+							}
+							handleServiceData(sig.Path, sd, addrStr, addrType, hasRSSI)
 						}
 					}
 				}
@@ -666,6 +803,10 @@ type leAdvertisement struct {
 	advType      string
 	serviceUUIDs []string
 	serviceData  map[string]dbus.Variant
+	discoverable bool
+	minMs        uint16
+	maxMs        uint16
+	useIntervals bool
 }
 
 func (a *leAdvertisement) Release() *dbus.Error {
@@ -676,89 +817,21 @@ func exportAdvertisement(conn *dbus.Conn, path dbus.ObjectPath, adv *leAdvertise
 	if err := conn.Export(adv, path, bluezAdvIface); err != nil {
 		return err
 	}
+	advProps := map[string]*prop.Prop{
+		"Type":         {Value: adv.advType, Writable: false, Emit: prop.EmitTrue},
+		"ServiceUUIDs": {Value: adv.serviceUUIDs, Writable: false, Emit: prop.EmitTrue},
+		"ServiceData":  {Value: adv.serviceData, Writable: false, Emit: prop.EmitTrue},
+	}
+	if adv.discoverable {
+		advProps["Discoverable"] = &prop.Prop{Value: true, Writable: false, Emit: prop.EmitTrue}
+	}
+	if adv.useIntervals {
+		advProps["MinInterval"] = &prop.Prop{Value: adv.minMs, Writable: false, Emit: prop.EmitTrue}
+		advProps["MaxInterval"] = &prop.Prop{Value: adv.maxMs, Writable: false, Emit: prop.EmitTrue}
+	}
 	propsSpec := map[string]map[string]*prop.Prop{
-		bluezAdvIface: {
-			"Type":         {Value: adv.advType, Writable: false, Emit: prop.EmitTrue},
-			"ServiceUUIDs": {Value: adv.serviceUUIDs, Writable: false, Emit: prop.EmitTrue},
-			"ServiceData":  {Value: adv.serviceData, Writable: false, Emit: prop.EmitTrue},
-		},
+		bluezAdvIface: advProps,
 	}
 	_, err := prop.Export(conn, path, propsSpec)
 	return err
-}
-
-type gattObjectManager struct {
-	objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
-}
-
-func (m *gattObjectManager) GetManagedObjects() (map[dbus.ObjectPath]map[string]map[string]dbus.Variant, *dbus.Error) {
-	return m.objects, nil
-}
-
-type slot0Char struct {
-	data []byte
-}
-
-func (c *slot0Char) ReadValue(options map[string]dbus.Variant) ([]byte, *dbus.Error) {
-	var offset uint16
-	if v, ok := options["offset"]; ok {
-		if o, ok := v.Value().(uint16); ok {
-			offset = o
-		}
-	}
-	if int(offset) >= len(c.data) {
-		return []byte{}, nil
-	}
-	out := make([]byte, len(c.data)-int(offset))
-	copy(out, c.data[offset:])
-	return out, nil
-}
-
-func exportSlot0GattApp(conn *dbus.Conn, appRoot, svcPath, chrPath dbus.ObjectPath, slot0Data []byte) error {
-	svcUUID := strings.ToLower(QuickShareUUID)
-	chrUUID := strings.ToLower(Slot0CharUUID)
-
-	chr := &slot0Char{data: slot0Data}
-	if err := conn.Export(chr, chrPath, bluezGattChrIface); err != nil {
-		return err
-	}
-	chrProps := map[string]map[string]*prop.Prop{
-		bluezGattChrIface: {
-			"UUID":    {Value: chrUUID, Writable: false, Emit: prop.EmitTrue},
-			"Service": {Value: svcPath, Writable: false, Emit: prop.EmitTrue},
-			"Flags":   {Value: []string{"read"}, Writable: false, Emit: prop.EmitTrue},
-		},
-	}
-	if _, err := prop.Export(conn, chrPath, chrProps); err != nil {
-		return err
-	}
-
-	svcProps := map[string]map[string]*prop.Prop{
-		bluezGattSvcIface: {
-			"UUID":    {Value: svcUUID, Writable: false, Emit: prop.EmitTrue},
-			"Primary": {Value: true, Writable: false, Emit: prop.EmitTrue},
-		},
-	}
-	if _, err := prop.Export(conn, svcPath, svcProps); err != nil {
-		return err
-	}
-
-	om := &gattObjectManager{
-		objects: map[dbus.ObjectPath]map[string]map[string]dbus.Variant{
-			svcPath: {
-				bluezGattSvcIface: {
-					"UUID":    dbus.MakeVariant(svcUUID),
-					"Primary": dbus.MakeVariant(true),
-				},
-			},
-			chrPath: {
-				bluezGattChrIface: {
-					"UUID":    dbus.MakeVariant(chrUUID),
-					"Service": dbus.MakeVariant(svcPath),
-					"Flags":   dbus.MakeVariant([]string{"read"}),
-				},
-			},
-		},
-	}
-	return conn.Export(om, appRoot, dbusObjMgrIface)
 }

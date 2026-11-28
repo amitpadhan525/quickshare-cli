@@ -14,17 +14,23 @@ import (
 	"time"
 )
 
-// ConnectTemporary joins a temporary Wi-Fi Direct / Hotspot SSID using NetworkManager (nmcli)
+// ConnectTemporary joins a temporary hidden/visible Wi-Fi Direct / Hotspot SSID using NetworkManager (nmcli),
+// retries rescans when a phone's SoftAP/GO is still starting, waits for an IPv4 DHCP lease,
 // and returns a cleanup function that removes the temporary profile and restores the prior Wi-Fi connection.
 func ConnectTemporary(ctx context.Context, ssid, password string) (cleanup func(), ifaceName string, err error) {
 	if _, err := exec.LookPath("nmcli"); err != nil {
 		return nil, "", errors.New("nmcli not found; cannot auto-join temporary Wi-Fi Direct/Hotspot")
 	}
 
+	const connName = "quickshare-join"
 	prevUUID, wifiDev := activeWifiConnection(ctx)
+	if wifiDev == "" {
+		wifiDev = firstWifiDevice(ctx)
+	}
+	_ = exec.Command("nmcli", "connection", "delete", connName).Run()
 
 	connect := func() error {
-		args := []string{"--wait", "8", "device", "wifi", "connect", ssid}
+		args := []string{"--wait", "12", "device", "wifi", "connect", ssid, "name", connName, "hidden", "yes"}
 		if password != "" {
 			args = append(args, "password", password)
 		}
@@ -34,25 +40,38 @@ func ConnectTemporary(ctx context.Context, ssid, password string) (cleanup func(
 		cmd := exec.CommandContext(ctx, "nmcli", args...)
 		out, cErr := cmd.CombinedOutput()
 		if cErr != nil {
+			_ = exec.Command("nmcli", "connection", "delete", connName).Run()
 			return fmt.Errorf("%v (%s)", cErr, strings.TrimSpace(string(out)))
 		}
 		return nil
 	}
 
-	if cErr := connect(); cErr != nil {
-		// Force a Wi-Fi rescan and retry once in case the phone's SoftAP/GO just started.
-		_ = exec.CommandContext(ctx, "nmcli", "device", "wifi", "rescan").Run()
-		select {
-		case <-ctx.Done():
-			return nil, "", ctx.Err()
-		case <-time.After(600 * time.Millisecond):
-		}
-		if retryErr := connect(); retryErr != nil {
-			if prevUUID != "" {
-				_ = exec.Command("nmcli", "connection", "up", "uuid", prevUUID).Run()
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		if attempt > 0 {
+			rescanArgs := []string{"device", "wifi", "rescan"}
+			if wifiDev != "" {
+				rescanArgs = append(rescanArgs, "ifname", wifiDev)
 			}
-			return nil, "", fmt.Errorf("nmcli connect %q: %w", ssid, retryErr)
+			_ = exec.CommandContext(ctx, "nmcli", rescanArgs...).Run()
+			select {
+			case <-ctx.Done():
+				return nil, "", ctx.Err()
+			case <-time.After(1200 * time.Millisecond):
+			}
 		}
+		if err := connect(); err == nil {
+			lastErr = nil
+			break
+		} else {
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		if prevUUID != "" {
+			_ = exec.Command("nmcli", "connection", "up", "uuid", prevUUID).Run()
+		}
+		return nil, "", fmt.Errorf("nmcli connect %q: %w", ssid, lastErr)
 	}
 
 	tempUUID, newDev := activeWifiConnection(ctx)
@@ -62,11 +81,28 @@ func ConnectTemporary(ctx context.Context, ssid, password string) (cleanup func(
 		ifaceName = wifiDev
 	}
 
+	// Wait for DHCP IPv4 assignment so dialing the phone gateway succeeds immediately.
+	if ifaceName != "" {
+		dhcpDeadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(dhcpDeadline) {
+			if ip := interfaceIPv4(ctx, ifaceName); ip != "" {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				break
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+	}
+
 	var once sync.Once
 	cleanup = func() {
 		once.Do(func() {
 			if tempUUID != "" && tempUUID != prevUUID {
 				_ = exec.Command("nmcli", "connection", "delete", "uuid", tempUUID).Run()
+			} else {
+				_ = exec.Command("nmcli", "connection", "delete", connName).Run()
 			}
 			if prevUUID != "" {
 				_ = exec.Command("nmcli", "connection", "up", "uuid", prevUUID).Run()
@@ -202,10 +238,15 @@ func StartHotspot(ctx context.Context, ssid, password string) (gateway string, i
 		return "", "", nil, errors.New("no Wi-Fi interface found for hotspot")
 	}
 
-	args := []string{"--wait", "10", "device", "wifi", "hotspot", "ifname", wifiDev, "ssid", ssid, "password", password}
+	const hotspotConnName = "quickshare-hotspot"
+	_ = exec.Command("nmcli", "connection", "delete", hotspotConnName).Run()
+
+	// Use explicit con-name and 2.4GHz bg band per open-quickshare for broad Android Wi-Fi compatibility.
+	args := []string{"--wait", "10", "device", "wifi", "hotspot", "ifname", wifiDev, "con-name", hotspotConnName, "ssid", ssid, "band", "bg", "password", password}
 	cmd := exec.CommandContext(ctx, "nmcli", args...)
 	out, cErr := cmd.CombinedOutput()
 	if cErr != nil {
+		_ = exec.Command("nmcli", "connection", "delete", hotspotConnName).Run()
 		if prevUUID != "" {
 			_ = exec.Command("nmcli", "connection", "up", "uuid", prevUUID).Run()
 		}
@@ -245,6 +286,8 @@ func StartHotspot(ctx context.Context, ssid, password string) (gateway string, i
 		once.Do(func() {
 			if hotspotUUID != "" && hotspotUUID != prevUUID {
 				_ = exec.Command("nmcli", "connection", "delete", "uuid", hotspotUUID).Run()
+			} else {
+				_ = exec.Command("nmcli", "connection", "delete", hotspotConnName).Run()
 			}
 			if prevUUID != "" {
 				_ = exec.Command("nmcli", "connection", "up", "uuid", prevUUID).Run()
@@ -252,6 +295,29 @@ func StartHotspot(ctx context.Context, ssid, password string) (gateway string, i
 		})
 	}
 	return gw, wifiDev, cleanup, nil
+}
+
+// Frequency returns the operating Wi-Fi channel frequency in MHz for ifaceName
+// using `iw dev <iface> info`, falling back to 2437 MHz (channel 6) if unavailable.
+func Frequency(ifaceName string) int32 {
+	if ifaceName != "" {
+		if out, err := exec.Command("iw", "dev", ifaceName, "info").Output(); err == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				line = strings.TrimSpace(line)
+				if !strings.HasPrefix(line, "channel ") {
+					continue
+				}
+				if l := strings.IndexByte(line, '('); l >= 0 {
+					if r := strings.Index(line[l:], " MHz"); r > 1 {
+						if mhz, err := strconv.Atoi(strings.TrimSpace(line[l+1 : l+r])); err == nil && mhz > 0 {
+							return int32(mhz)
+						}
+					}
+				}
+			}
+		}
+	}
+	return 2437
 }
 
 // DialIPv6LinkLocal connects to a 16-byte IPv6 link-local address scoped by ifaceName.

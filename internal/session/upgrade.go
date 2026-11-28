@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,8 @@ type upgradeState struct {
 	hotspotTried    bool
 	localAPStarted  bool
 	lanOffered      bool
+	preferLANOnce   bool
+	declinedAPOnce  bool
 	cleanups        []func()
 	onStatus        func(string)
 	localID         string
@@ -32,6 +35,12 @@ type upgradeState struct {
 	acceptUpgradeFn func(remoteEndpointID string) (<-chan net.Conn, func())
 	peerMediums     []connections.ConnectionRequestFrame_Medium
 	peerMeta        *connections.MediumMetadata
+}
+
+func (u *upgradeState) isInFlight() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.inFlight
 }
 
 func (u *upgradeState) addCleanup(fn func()) {
@@ -78,11 +87,10 @@ func (u *upgradeState) peerSupportsMedium(target connections.ConnectionRequestFr
 	return false
 }
 
-func newClientIntroductionFrame(endpointID string) *connections.OfflineFrame {
+func newClientIntroductionFrame(endpointID string, disEnc bool) *connections.OfflineFrame {
 	ver := connections.OfflineFrame_V1
 	ft := connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION
 	ev := connections.BandwidthUpgradeNegotiationFrame_CLIENT_INTRODUCTION
-	disEnc := false
 	return &connections.OfflineFrame{
 		Version: &ver,
 		V1: &connections.V1Frame{
@@ -181,13 +189,15 @@ func newWifiLanUpgradePathFrame(ip net.IP, port int) *connections.OfflineFrame {
 	}
 }
 
-func newWifiHotspotUpgradePathFrame(ssid, password, gateway string, port int) *connections.OfflineFrame {
+func newWifiHotspotUpgradePathFrame(ssid, password, gateway string, port int, freq int32) *connections.OfflineFrame {
 	ver := connections.OfflineFrame_V1
 	ft := connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION
 	ev := connections.BandwidthUpgradeNegotiationFrame_UPGRADE_PATH_AVAILABLE
 	med := connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WIFI_HOTSPOT
 	p32 := int32(port)
-	freq := int32(-1)
+	if freq <= 0 {
+		freq = -1
+	}
 	ack := true
 	disEnc := false
 	creds := &connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials{
@@ -269,9 +279,22 @@ func (u *upgradeState) handleFrame(ctx context.Context, wc *wireConn, frame *con
 		if info == nil {
 			return
 		}
+		med := info.GetMedium()
 		u.mu.Lock()
 		if u.inFlight {
 			u.mu.Unlock()
+			return
+		}
+		// Prefer sharing existing Wi-Fi LAN over tearing down Wi-Fi for SoftAP/Direct:
+		// decline the very first AP offer once if we already have an active IPv4 LAN interface.
+		if u.preferLANOnce && !u.declinedAPOnce &&
+			(med == connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WIFI_DIRECT ||
+				med == connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WIFI_HOTSPOT) &&
+			primaryLocalIPv4() != nil {
+			u.declinedAPOnce = true
+			u.mu.Unlock()
+			u.status("Preferring Wi-Fi LAN if available; requesting LAN fallback...")
+			_ = wc.writeOfflineFrame(newUpgradeFailureFrame(med))
 			return
 		}
 		u.inFlight = true
@@ -431,8 +454,10 @@ func (u *upgradeState) acceptUpgradePath(ctx context.Context, wc *wireConn, info
 		return fmt.Errorf("unsupported upgrade medium %v", info.GetMedium())
 	}
 
-	// Send plaintext CLIENT_INTRODUCTION on the new socket before switching traffic.
-	introBytes, err := proto.Marshal(newClientIntroductionFrame(u.localID))
+	// Send plaintext CLIENT_INTRODUCTION on the new socket before switching traffic,
+	// echoing peer's supports_disabling_encryption setting per open-quickshare.
+	disEnc := info.GetSupportsDisablingEncryption()
+	introBytes, err := proto.Marshal(newClientIntroductionFrame(u.localID, disEnc))
 	if err != nil {
 		_ = newConn.Close()
 		return err
@@ -457,7 +482,7 @@ func (u *upgradeState) acceptUpgradePath(ctx context.Context, wc *wireConn, info
 		}
 	}
 
-	return wc.commitWriterUpgrade(newConn)
+	return wc.commitWriterUpgradeWithOptions(newConn, disEnc)
 }
 
 func collectAddressTargets(cands []*connections.ServiceAddress, fallbackIP []byte, fallbackPort int, ifaceName string) []string {
@@ -736,11 +761,11 @@ func (u *upgradeState) offerLocalHotspotUpgrade(ctx context.Context, wc *wireCon
 		defer closeFn()
 		var rnd [6]byte
 		_, _ = rand.Read(rnd[:])
-		ssid := "QS-" + hex.EncodeToString(rnd[:2])
+		ssid := "DIRECT-" + strings.ToUpper(hex.EncodeToString(rnd[:1])) + "-quickshare"
 		pass := hex.EncodeToString(rnd[:]) // 12 hex chars (>= 8 WPA2 min)
 
 		u.status(fmt.Sprintf("[BETA] Starting temporary Wi-Fi Hotspot (%s) for high-speed transfer...", ssid))
-		gw, _, cleanup, hErr := wifi.StartHotspot(ctx, ssid, pass)
+		gw, ifaceName, cleanup, hErr := wifi.StartHotspot(ctx, ssid, pass)
 		if hErr != nil {
 			u.status(fmt.Sprintf("[BETA] Local hotspot unavailable (%v), requesting peer hotspot...", hErr))
 			if meta != nil && meta.GetMediumRole().GetSupportWifiHotspotHost() {
@@ -750,7 +775,8 @@ func (u *upgradeState) offerLocalHotspotUpgrade(ctx context.Context, wc *wireCon
 		}
 		u.addCleanup(cleanup)
 
-		if err := wc.writeOfflineFrame(newWifiHotspotUpgradePathFrame(ssid, pass, gw, port)); err != nil {
+		freq := wifi.Frequency(ifaceName)
+		if err := wc.writeOfflineFrame(newWifiHotspotUpgradePathFrame(ssid, pass, gw, port, freq)); err != nil {
 			return
 		}
 		newConn, err := waitFn(ctx, 15*time.Second)

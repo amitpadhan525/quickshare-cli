@@ -21,18 +21,20 @@ import (
 
 // OutboundRequest configures what to send in a Quick Share client session.
 type OutboundRequest struct {
-	LocalEndpointID  string
-	LocalName        string
-	LocalDeviceType  protocol.DeviceType
-	Files            []string
-	Text             string
-	TextIsURL        bool
-	QRPairing        *qr.PairingSession
-	AllowWifiUpgrade bool
-	OnStatus         func(msg string)
-	OnPinReady       func(pinCode string)
-	OnAccepted       func()
-	OnProgress       func(progress TransferProgress)
+	LocalEndpointID   string
+	LocalName         string
+	LocalDeviceType   protocol.DeviceType
+	Files             []string
+	Text              string
+	TextIsURL         bool
+	QRPairing         *qr.PairingSession
+	AllowWifiUpgrade  bool
+	UpgradeListenPort int
+	AcceptUpgradeConn func(remoteEndpointID string) (<-chan net.Conn, func())
+	OnStatus          func(msg string)
+	OnPinReady        func(pinCode string)
+	OnAccepted        func()
+	OnProgress        func(progress TransferProgress)
 }
 
 type outgoingFile struct {
@@ -48,10 +50,14 @@ type outgoingFile struct {
 // SendOutbound executes a Quick Share client/sender session over conn.
 func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error {
 	wc := newWireConn(conn)
+	isText := req.Text != ""
 	upg := &upgradeState{
-		localID:     req.LocalEndpointID,
-		allowWifiAP: req.AllowWifiUpgrade,
-		onStatus:    req.OnStatus,
+		localID:         req.LocalEndpointID,
+		allowWifiAP:     req.AllowWifiUpgrade,
+		upgradePort:     req.UpgradeListenPort,
+		acceptUpgradeFn: req.AcceptUpgradeConn,
+		preferLANOnce:   req.AllowWifiUpgrade && wc.isLowBandwidth() && !isText,
+		onStatus:        req.OnStatus,
 	}
 	defer func() {
 		wc.close()
@@ -66,7 +72,6 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 		}
 	}()
 
-	isText := req.Text != ""
 	var outFiles []outgoingFile
 	var totalBytes int64
 	if !isText {
@@ -121,10 +126,15 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 		canHostAP := wifi.CanHostHotspot()
 		hsClient := true
 		wdClient := true
+		wdGO := true
 		medMeta.MediumRole = &connections.MediumRole{
 			SupportWifiHotspotClient:     &hsClient,
 			SupportWifiHotspotHost:       &canHostAP,
 			SupportWifiDirectGroupClient: &wdClient,
+			SupportWifiDirectGroupOwner:  &wdGO,
+		}
+		medMeta.SupportedWifiDirectAuthTypes = []connections.MediumMetadata_WifiDirectAuthType{
+			connections.MediumMetadata_WIFI_DIRECT_WITH_PASSWORD,
 		}
 	}
 	if ip4 := localIPv4(conn); len(ip4) == 4 {
@@ -450,6 +460,72 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 		return nil
 	}
 
+	// On Bluetooth/BLE, give Android a brief window to offer or finish a Wi-Fi upgrade
+	// before streaming multi-KB chunks so large files transfer at full Wi-Fi speed.
+	if req.AllowWifiUpgrade && wc.isLowBandwidth() {
+		bwuTimer := time.NewTimer(4500 * time.Millisecond)
+		extended := false
+		tick := time.NewTicker(100 * time.Millisecond)
+	waitBWU:
+		for wc.isLowBandwidth() {
+			select {
+			case <-ctx.Done():
+				bwuTimer.Stop()
+				tick.Stop()
+				return ctx.Err()
+			case <-tick.C:
+				if !wc.isLowBandwidth() {
+					break waitBWU
+				}
+			case <-bwuTimer.C:
+				if !extended && upg.isInFlight() {
+					extended = true
+					bwuTimer.Reset(10 * time.Second)
+					continue
+				}
+				break waitBWU
+			case res := <-framesCh:
+				if res.err != nil {
+					bwuTimer.Stop()
+					tick.Stop()
+					return fmt.Errorf("connection closed waiting for upgrade: %w", res.err)
+				}
+				switch res.frame.GetV1().GetType() {
+				case connections.V1Frame_KEEP_ALIVE:
+					if !res.frame.GetV1().GetKeepAlive().GetAck() {
+						_ = wc.sendKeepAlive(true)
+					}
+				case connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION:
+					upg.handleFrame(ctx, wc, res.frame)
+					if !wc.isLowBandwidth() {
+						break waitBWU
+					}
+				case connections.V1Frame_DISCONNECTION:
+					bwuTimer.Stop()
+					tick.Stop()
+					return errors.New("recipient disconnected before transfer")
+				case connections.V1Frame_PAYLOAD_TRANSFER:
+					pt := res.frame.GetV1().GetPayloadTransfer()
+					if pt != nil && pt.GetPayloadHeader().GetType() == connections.PayloadTransferFrame_PayloadHeader_BYTES {
+						if done, data, err := appendBytesChunk(bytesBufs, pt); err == nil && done {
+							var sf sharing.Frame
+							if proto.Unmarshal(data, &sf) == nil && sf.GetV1().GetType() == sharing.V1Frame_CANCEL {
+								bwuTimer.Stop()
+								tick.Stop()
+								return errors.New("transfer canceled by recipient")
+							}
+						}
+					}
+				}
+			}
+		}
+		bwuTimer.Stop()
+		tick.Stop()
+		if wc.isLowBandwidth() {
+			upg.status("[BETA] Continuing over Bluetooth/BLE (3 KB frames)...")
+		}
+	}
+
 	var sentTotal int64
 	buf := make([]byte, fileChunkSize)
 	for _, f := range outFiles {
@@ -470,7 +546,11 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 				_ = fh.Close()
 				return err
 			}
-			n, readErr := fh.Read(buf)
+			readLimit := fileChunkSize
+			if wc.isLowBandwidth() {
+				readLimit = lowBandwidthFileChunkSize
+			}
+			n, readErr := fh.Read(buf[:readLimit])
 			if n > 0 {
 				if offset+int64(n) > f.size {
 					_ = fh.Close()

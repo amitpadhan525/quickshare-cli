@@ -5,6 +5,7 @@ package ble
 import (
 	"context"
 	"errors"
+	"net"
 
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 )
@@ -21,6 +22,14 @@ type ScannedPeer struct {
 	HasBLEAddr     bool
 	BLEPSM         uint16
 	BLEPath        string
+	Live           bool
+}
+
+// ReceiverAdvOptions configures BLE 0xFEF3 receiver advertising and Weave GATT socket callbacks.
+type ReceiverAdvOptions struct {
+	PSM          uint16
+	IncludeBTMAC bool
+	OnWeaveConn  func(net.Conn)
 }
 
 // StartFastInit is only implemented via BlueZ D-Bus on Linux.
@@ -35,6 +44,11 @@ func StartReceiverAdvert(ctx context.Context, endpointID string, info *protocol.
 
 // StartReceiverAdvertWithPSM is only implemented via BlueZ D-Bus on Linux.
 func StartReceiverAdvertWithPSM(ctx context.Context, endpointID string, info *protocol.EndpointInfo, psm uint16) (func(), []byte, error) {
+	return nil, nil, errors.New("BLE receiver advertising is only supported on Linux")
+}
+
+// StartReceiverAdvertWithOptions is only implemented via BlueZ D-Bus on Linux.
+func StartReceiverAdvertWithOptions(ctx context.Context, endpointID string, info *protocol.EndpointInfo, opts ReceiverAdvOptions) (func(), []byte, error) {
 	return nil, nil, errors.New("BLE receiver advertising is only supported on Linux")
 }
 

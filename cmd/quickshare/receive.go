@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/ble"
 	"github.com/amitpadhan525/quickshare-cli/internal/bt"
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
@@ -76,28 +77,51 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	rxCtx, rxCancel := context.WithCancel(ctx)
 	defer rxCancel()
 
-	var stopBT func()
-	var btErr error
+	var advMu sync.RWMutex
+	var advSlot0 []byte
+	var blePSM uint16
+	var stopL2CAP, stopBT func()
+	var l2capErr, btErr error
+	pushConn := func(c net.Conn) {
+		select {
+		case connCh <- c:
+		case <-rxCtx.Done():
+			_ = c.Close()
+		}
+	}
 	if *beta {
-		stopBT, btErr = bt.ListenRFCOMM(rxCtx, bt.NearbySharingUUID(), func(c net.Conn) {
-			select {
-			case connCh <- c:
-			case <-rxCtx.Done():
-				_ = c.Close()
-			}
-		})
+		blePSM, stopL2CAP, l2capErr = bt.ListenBLEL2CAP(rxCtx, [6]byte{}, func() []byte {
+			advMu.RLock()
+			defer advMu.RUnlock()
+			return advSlot0
+		}, pushConn)
+		if stopL2CAP != nil {
+			defer stopL2CAP()
+		}
+		stopBT, btErr = bt.ListenRFCOMM(rxCtx, bt.NearbySharingUUID(), pushConn)
 		if stopBT != nil {
 			defer stopBT()
 		}
 	}
 
-	// Keep BLE PSM = 0 on 0xFEF3 advertisements so Android connects directly via Classic
-	// RFCOMM NearbySharing (matching Windows 11) rather than attempting LE CoC against a BlueZ RPA.
-	adv, err := discovery.AdvertiseWithBLEPSM(endpointID, epInfo, listenPort, 0)
+	// Keep IncludeBTMAC=false so Android uses pairing-free BLE Weave / BLE L2CAP
+	// instead of popping up a Bluetooth classic pairing request on Linux.
+	bleOpts := ble.ReceiverAdvOptions{
+		PSM:          blePSM,
+		IncludeBTMAC: false,
+	}
+	if *beta {
+		bleOpts.OnWeaveConn = pushConn
+	}
+	adv, err := discovery.AdvertiseWithOptions(endpointID, epInfo, listenPort, bleOpts)
 	if err != nil {
 		return err
 	}
 	defer adv.Close()
+
+	advMu.Lock()
+	advSlot0 = adv.BLESlot0()
+	advMu.Unlock()
 
 	go func() {
 		<-ctx.Done()
@@ -109,7 +133,11 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	fmt.Printf("  Endpoint ID : %s\n", endpointID)
 	fmt.Printf("  Listening   : TCP port %d (mDNS %s)\n", listenPort, protocol.ServiceType)
 	if bleActive, bleErr := adv.BLEReceiverStatus(); bleActive {
-		fmt.Printf("  Bluetooth   : BLE 0xFEF3 receiver wake-up active\n")
+		if *beta {
+			fmt.Printf("  Bluetooth   : BLE 0xFEF3 + GATT Weave receiver active\n")
+		} else {
+			fmt.Printf("  Bluetooth   : BLE 0xFEF3 receiver wake-up active\n")
+		}
 	} else if bleErr != nil && *verbose {
 		fmt.Printf("  Bluetooth   : inactive (%v)\n", bleErr)
 	}
@@ -125,8 +153,13 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	defer activeWG.Wait()
 
 	if *beta {
+		if l2capErr == nil && blePSM > 0 {
+			fmt.Printf("  Bluetooth   : [BETA] BLE L2CAP listener active on PSM #%d\n", blePSM)
+		} else if l2capErr != nil && *verbose {
+			fmt.Printf("  Bluetooth   : BLE L2CAP inactive (%v)\n", l2capErr)
+		}
 		if btErr == nil && stopBT != nil {
-			fmt.Printf("  Bluetooth   : [BETA] RFCOMM listener active (auto-accept Agent1 enabled)\n")
+			fmt.Printf("  Bluetooth   : [BETA] RFCOMM fallback listener active\n")
 		} else if btErr != nil && *verbose {
 			fmt.Printf("  Bluetooth   : RFCOMM inactive (%v)\n", btErr)
 		}

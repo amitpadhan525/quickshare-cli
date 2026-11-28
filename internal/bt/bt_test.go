@@ -3,6 +3,7 @@ package bt
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"net"
 	"testing"
 )
@@ -133,7 +134,7 @@ func TestBLEL2CAPLegacyFallback(t *testing.T) {
 		srvConnCh <- sc
 	}()
 
-	legacy := []byte{0x00, 0x00, 0x00, 0x03, 'a', 'b', 'c'}
+	legacy := []byte{0x00, 0x00, 0x00, 0x03, 0x08, 'a', 'b'}
 	go func() {
 		_, _ = clientRaw.Write(legacy)
 	}()
@@ -156,5 +157,37 @@ func TestBLEL2CAPLegacyFallback(t *testing.T) {
 	}
 	if !bytes.Equal(buf, legacy) {
 		t.Fatalf("legacy got %x, want %x", buf, legacy)
+	}
+}
+
+func TestBLEL2CAPBareFallbackClient(t *testing.T) {
+	clientRaw, serverRaw := net.Pipe()
+	defer clientRaw.Close()
+	defer serverRaw.Close()
+
+	go func() {
+		sc, err := HandshakeBLEL2CAPServer(serverRaw, quickShareSvcHash, nil)
+		if err != nil {
+			return
+		}
+		defer sc.Close()
+		var buf [4 + 4]byte
+		_, _ = io.ReadFull(sc, buf[:])
+		_, _ = sc.Write([]byte{0x00, 0x00, 0x00, 0x02, 'o', 'k'})
+	}()
+
+	cc, err := handshakeBLEL2CAPClientBare(clientRaw, quickShareSvcHash)
+	if err != nil {
+		t.Fatalf("handshakeBLEL2CAPClientBare: %v", err)
+	}
+	if _, err := cc.Write([]byte{0x00, 0x00, 0x00, 0x04, 'p', 'i', 'n', 'g'}); err != nil {
+		t.Fatalf("client Write: %v", err)
+	}
+	var got [6]byte
+	if _, err := io.ReadFull(cc, got[:]); err != nil {
+		t.Fatalf("client Read: %v", err)
+	}
+	if string(got[4:]) != "ok" {
+		t.Fatalf("client got %q, want ok", got[4:])
 	}
 }

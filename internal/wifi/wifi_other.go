@@ -43,3 +43,8 @@ func ConnectTemporary(ctx context.Context, ssid, password string) (func(), strin
 func DialIPv6LinkLocal(ctx context.Context, ipBytes []byte, ifaceName string, port int) (net.Conn, error) {
 	return nil, errors.New("IPv6 link-local Wi-Fi Direct dial is only supported on Linux")
 }
+
+// Frequency returns the default 2.4GHz Wi-Fi frequency fallback on non-Linux hosts.
+func Frequency(ifaceName string) int32 {
+	return 2437
+}

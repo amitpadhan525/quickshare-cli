@@ -37,6 +37,7 @@ type Peer struct {
 	BLEPSM         uint16
 	ViaWiFi        bool
 	ViaBLE         bool
+	Live           bool
 }
 
 // TransportLabel returns a human-readable transport badge for the discovered peer.
@@ -94,6 +95,7 @@ func (p Peer) Merge(other Peer) Peer {
 	}
 	other.ViaWiFi = p.ViaWiFi || other.ViaWiFi
 	other.ViaBLE = p.ViaBLE || other.ViaBLE
+	other.Live = p.Live || other.Live
 	return other
 }
 
@@ -153,6 +155,14 @@ func Advertise(endpointID string, info *protocol.EndpointInfo, port int) (*Adver
 
 // AdvertiseWithBLEPSM starts mDNS and BLE 0xFEF3 advertisement, embedding an optional BLE L2CAP PSM.
 func AdvertiseWithBLEPSM(endpointID string, info *protocol.EndpointInfo, port int, blePSM uint16) (*Advertiser, error) {
+	return AdvertiseWithOptions(endpointID, info, port, ble.ReceiverAdvOptions{
+		PSM:          blePSM,
+		IncludeBTMAC: blePSM == 0,
+	})
+}
+
+// AdvertiseWithOptions starts mDNS and BLE 0xFEF3 advertising with explicit BLE/Weave options.
+func AdvertiseWithOptions(endpointID string, info *protocol.EndpointInfo, port int, bleOpts ble.ReceiverAdvOptions) (*Advertiser, error) {
 	instanceName, err := protocol.BuildServiceInstanceName(endpointID)
 	if err != nil {
 		return nil, err
@@ -197,7 +207,7 @@ func AdvertiseWithBLEPSM(endpointID string, info *protocol.EndpointInfo, port in
 	}
 
 	bleCtx, bleCancel := context.WithCancel(context.Background())
-	bleStop, bleSlot0, bleErr := ble.StartReceiverAdvertWithPSM(bleCtx, endpointID, info, blePSM)
+	bleStop, bleSlot0, bleErr := ble.StartReceiverAdvertWithOptions(bleCtx, endpointID, info, bleOpts)
 
 	advCtx, advCancel := context.WithCancel(context.Background())
 	go reannounceMDNS(advCtx, instanceName, host, port, txtVal, ips, ifaces)
@@ -307,6 +317,7 @@ func BrowseAll(ctx context.Context, selfEndpointID string, includeBLE bool, onPe
 					HasBLEAddr:     sp.HasBLEAddr,
 					BLEPSM:         sp.BLEPSM,
 					ViaBLE:         true,
+					Live:           sp.Live,
 				})
 			})
 		}()

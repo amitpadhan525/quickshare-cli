@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	keepAliveInterval = 10 * time.Second
-	fileChunkSize     = 512 * 1024
+	keepAliveInterval         = 10 * time.Second
+	fileChunkSize             = 512 * 1024
+	lowBandwidthFileChunkSize = 3 * 1024
 )
 
 // RemoteDevice describes the connected peer.
@@ -117,6 +118,10 @@ func readConnectionResponse(wc *wireConn) (*connections.OfflineFrame, error) {
 		case connections.V1Frame_DISCONNECTION:
 			return nil, errors.New("peer disconnected during handshake")
 		default:
+			if int32(ft) >= 10 {
+				// Ignore newer/extension Nearby control frames (e.g. type 12 BANDWIDTH_UPGRADE_RETRY).
+				continue
+			}
 			return nil, fmt.Errorf("expected CONNECTION_RESPONSE, got %v", ft)
 		}
 	}
@@ -132,6 +137,9 @@ type wireConn struct {
 	sawRemoteLastWrite   bool
 	sentSafeToClose      bool
 	sawRemoteSafeToClose bool
+	disableEncOnComplete bool
+	initialBluetooth     bool
+	upgraded             bool
 	upgradeMu            sync.Mutex
 	writeMu              sync.Mutex
 	encMu                sync.RWMutex
@@ -142,10 +150,12 @@ type wireConn struct {
 }
 
 func newWireConn(conn net.Conn) *wireConn {
+	isBT := conn != nil && conn.RemoteAddr() != nil && conn.RemoteAddr().Network() == "bluetooth"
 	return &wireConn{
-		wconn:    conn,
-		rconn:    conn,
-		closedCh: make(chan struct{}),
+		wconn:            conn,
+		rconn:            conn,
+		initialBluetooth: isBT,
+		closedCh:         make(chan struct{}),
 	}
 }
 
@@ -154,6 +164,19 @@ func (w *wireConn) enableEncryption(sess *ukey2.Session) {
 	w.ukeySess = sess
 	w.encrypted = true
 	w.encMu.Unlock()
+}
+
+func (w *wireConn) disableEncryption() {
+	w.encMu.Lock()
+	w.encrypted = false
+	w.encMu.Unlock()
+}
+
+func (w *wireConn) isLowBandwidth() bool {
+	w.upgradeMu.Lock()
+	low := w.initialBluetooth && !w.upgraded
+	w.upgradeMu.Unlock()
+	return low
 }
 
 func (w *wireConn) waitWriterUnpaused() error {
@@ -240,6 +263,10 @@ func (w *wireConn) writeOfflineFrameOnPrior(frame *connections.OfflineFrame) err
 // on the old socket, and pauses new writes on newConn until SAFE_TO_CLOSE_PRIOR_CHANNEL
 // drains the old socket (preventing UKEY2 sequence desynchronization).
 func (w *wireConn) commitWriterUpgrade(newConn net.Conn) error {
+	return w.commitWriterUpgradeWithOptions(newConn, false)
+}
+
+func (w *wireConn) commitWriterUpgradeWithOptions(newConn net.Conn, disableEncryption bool) error {
 	lastWrite := newBandwidthUpgradeEventFrame(connections.BandwidthUpgradeNegotiationFrame_LAST_WRITE_TO_PRIOR_CHANNEL)
 	safeFrame := newBandwidthUpgradeEventFrame(connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL)
 
@@ -262,6 +289,8 @@ func (w *wireConn) commitWriterUpgrade(newConn net.Conn) error {
 	w.pendingConn = newConn
 	w.priorConn = oldConn
 	w.pauseCh = pauseCh
+	w.disableEncOnComplete = disableEncryption
+	w.upgraded = true
 	alreadySawLastWrite := w.sawRemoteLastWrite
 	w.upgradeMu.Unlock()
 
@@ -289,11 +318,17 @@ func (w *wireConn) commitWriterUpgrade(newConn net.Conn) error {
 		case <-w.closedCh:
 		case <-t.C:
 			w.upgradeMu.Lock()
+			disEnc := false
 			if w.pauseCh == pc {
 				w.pauseCh = nil
+				disEnc = w.disableEncOnComplete
+				w.disableEncOnComplete = false
 				close(pc)
 			}
 			w.upgradeMu.Unlock()
+			if disEnc {
+				w.disableEncryption()
+			}
 		}
 	}(pauseCh)
 
@@ -330,35 +365,56 @@ func (w *wireConn) markRemoteSafeToClose() {
 }
 
 // completeReaderUpgrade swaps the reader socket from the prior channel to pendingConn,
-// closes the prior socket, and resumes queued writes on the upgraded channel.
+// notifies the prior channel via plaintext DISCONNECTION, closes it, applies any
+// supports_disabling_encryption transition, and resumes queued writes on the upgraded channel.
 func (w *wireConn) completeReaderUpgrade() bool {
 	w.upgradeMu.Lock()
 	next := w.pendingConn
 	pc := w.pauseCh
 	prior := w.priorConn
+	disEnc := w.disableEncOnComplete
 	w.pendingConn = nil
 	w.priorConn = nil
 	w.pauseCh = nil
+	w.disableEncOnComplete = false
 	w.sawRemoteLastWrite = false
 	w.sentSafeToClose = false
 	w.sawRemoteSafeToClose = false
+	w.upgraded = true
 	w.upgradeMu.Unlock()
 
-	if pc != nil {
-		close(pc)
-	}
 	if next == nil {
+		if pc != nil {
+			close(pc)
+		}
 		return false
+	}
+	if disEnc {
+		w.disableEncryption()
 	}
 	old := w.rconn
 	w.rconn = next
 	if old != nil && old != next {
+		sendBestEffortPlaintextDisconnect(old)
 		_ = old.Close()
 	}
 	if prior != nil && prior != old && prior != next {
 		_ = prior.Close()
 	}
+	if pc != nil {
+		close(pc)
+	}
 	return true
+}
+
+func sendBestEffortPlaintextDisconnect(c net.Conn) {
+	raw, err := proto.Marshal(newDisconnectionFrame(false, false))
+	if err != nil {
+		return
+	}
+	_ = c.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	_ = protocol.WriteFrame(c, raw)
+	_ = c.SetWriteDeadline(time.Time{})
 }
 
 func (w *wireConn) readFrame() ([]byte, error) {
@@ -471,10 +527,10 @@ func (w *wireConn) sendKeepAlive(ack bool) error {
 	})
 }
 
-func (w *wireConn) sendDisconnectionFrame(requestSafe, ackSafe bool) error {
+func newDisconnectionFrame(requestSafe, ackSafe bool) *connections.OfflineFrame {
 	ver := connections.OfflineFrame_V1
 	ft := connections.V1Frame_DISCONNECTION
-	return w.writeOfflineFrame(&connections.OfflineFrame{
+	return &connections.OfflineFrame{
 		Version: &ver,
 		V1: &connections.V1Frame{
 			Type: &ft,
@@ -483,7 +539,11 @@ func (w *wireConn) sendDisconnectionFrame(requestSafe, ackSafe bool) error {
 				AckSafeToDisconnect:     &ackSafe,
 			},
 		},
-	})
+	}
+}
+
+func (w *wireConn) sendDisconnectionFrame(requestSafe, ackSafe bool) error {
+	return w.writeOfflineFrame(newDisconnectionFrame(requestSafe, ackSafe))
 }
 
 func (w *wireConn) sendDisconnection() {

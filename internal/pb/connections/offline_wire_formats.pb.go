@@ -1074,6 +1074,69 @@ func (AutoReconnectFrame_EventType) EnumDescriptor() ([]byte, []int) {
 	return file_offline_wire_formats_proto_rawDescGZIP(), []int{14, 0}
 }
 
+type MediumMetadata_WifiDirectAuthType int32
+
+const (
+	MediumMetadata_WIFI_DIRECT_TYPE_UNKNOWN  MediumMetadata_WifiDirectAuthType = 0
+	MediumMetadata_WIFI_DIRECT_WITH_PASSWORD MediumMetadata_WifiDirectAuthType = 1
+	// Deprecated: Marked as deprecated in offline_wire_formats.proto.
+	MediumMetadata_WIFI_DIRECT_WITH_PIN         MediumMetadata_WifiDirectAuthType = 2
+	MediumMetadata_WIFI_DIRECT_WITH_DEVICE_NAME MediumMetadata_WifiDirectAuthType = 3
+)
+
+// Enum value maps for MediumMetadata_WifiDirectAuthType.
+var (
+	MediumMetadata_WifiDirectAuthType_name = map[int32]string{
+		0: "WIFI_DIRECT_TYPE_UNKNOWN",
+		1: "WIFI_DIRECT_WITH_PASSWORD",
+		2: "WIFI_DIRECT_WITH_PIN",
+		3: "WIFI_DIRECT_WITH_DEVICE_NAME",
+	}
+	MediumMetadata_WifiDirectAuthType_value = map[string]int32{
+		"WIFI_DIRECT_TYPE_UNKNOWN":     0,
+		"WIFI_DIRECT_WITH_PASSWORD":    1,
+		"WIFI_DIRECT_WITH_PIN":         2,
+		"WIFI_DIRECT_WITH_DEVICE_NAME": 3,
+	}
+)
+
+func (x MediumMetadata_WifiDirectAuthType) Enum() *MediumMetadata_WifiDirectAuthType {
+	p := new(MediumMetadata_WifiDirectAuthType)
+	*p = x
+	return p
+}
+
+func (x MediumMetadata_WifiDirectAuthType) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (MediumMetadata_WifiDirectAuthType) Descriptor() protoreflect.EnumDescriptor {
+	return file_offline_wire_formats_proto_enumTypes[15].Descriptor()
+}
+
+func (MediumMetadata_WifiDirectAuthType) Type() protoreflect.EnumType {
+	return &file_offline_wire_formats_proto_enumTypes[15]
+}
+
+func (x MediumMetadata_WifiDirectAuthType) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Do not use.
+func (x *MediumMetadata_WifiDirectAuthType) UnmarshalJSON(b []byte) error {
+	num, err := protoimpl.X.UnmarshalJSONEnum(x.Descriptor(), b)
+	if err != nil {
+		return err
+	}
+	*x = MediumMetadata_WifiDirectAuthType(num)
+	return nil
+}
+
+// Deprecated: Use MediumMetadata_WifiDirectAuthType.Descriptor instead.
+func (MediumMetadata_WifiDirectAuthType) EnumDescriptor() ([]byte, []int) {
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{15, 0}
+}
+
 type LocationStandard_Format int32
 
 const (
@@ -1112,11 +1175,11 @@ func (x LocationStandard_Format) String() string {
 }
 
 func (LocationStandard_Format) Descriptor() protoreflect.EnumDescriptor {
-	return file_offline_wire_formats_proto_enumTypes[15].Descriptor()
+	return file_offline_wire_formats_proto_enumTypes[16].Descriptor()
 }
 
 func (LocationStandard_Format) Type() protoreflect.EnumType {
-	return &file_offline_wire_formats_proto_enumTypes[15]
+	return &file_offline_wire_formats_proto_enumTypes[16]
 }
 
 func (x LocationStandard_Format) Number() protoreflect.EnumNumber {
@@ -1180,11 +1243,11 @@ func (x OsInfo_OsType) String() string {
 }
 
 func (OsInfo_OsType) Descriptor() protoreflect.EnumDescriptor {
-	return file_offline_wire_formats_proto_enumTypes[16].Descriptor()
+	return file_offline_wire_formats_proto_enumTypes[17].Descriptor()
 }
 
 func (OsInfo_OsType) Type() protoreflect.EnumType {
-	return &file_offline_wire_formats_proto_enumTypes[16]
+	return &file_offline_wire_formats_proto_enumTypes[17]
 }
 
 func (x OsInfo_OsType) Number() protoreflect.EnumNumber {
@@ -1251,11 +1314,11 @@ func (x PresenceDevice_DeviceType) String() string {
 }
 
 func (PresenceDevice_DeviceType) Descriptor() protoreflect.EnumDescriptor {
-	return file_offline_wire_formats_proto_enumTypes[17].Descriptor()
+	return file_offline_wire_formats_proto_enumTypes[18].Descriptor()
 }
 
 func (PresenceDevice_DeviceType) Type() protoreflect.EnumType {
-	return &file_offline_wire_formats_proto_enumTypes[17]
+	return &file_offline_wire_formats_proto_enumTypes[18]
 }
 
 func (x PresenceDevice_DeviceType) Number() protoreflect.EnumNumber {
@@ -2466,9 +2529,11 @@ type MediumMetadata struct {
 	// Usable WiFi Hotspot STA channels on the local device.
 	WifiHotspotStaUsableChannels *WifiHotspotStaUsableChannels `protobuf:"bytes,11,opt,name=wifi_hotspot_sta_usable_channels,json=wifiHotspotStaUsableChannels" json:"wifi_hotspot_sta_usable_channels,omitempty"`
 	// The supported medium roles.
-	MediumRole    *MediumRole `protobuf:"bytes,12,opt,name=medium_role,json=mediumRole" json:"medium_role,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	MediumRole *MediumRole `protobuf:"bytes,12,opt,name=medium_role,json=mediumRole" json:"medium_role,omitempty"`
+	// The supported WifiDirect auth types.
+	SupportedWifiDirectAuthTypes []MediumMetadata_WifiDirectAuthType `protobuf:"varint,13,rep,packed,name=supported_wifi_direct_auth_types,json=supportedWifiDirectAuthTypes,enum=location.nearby.connections.MediumMetadata_WifiDirectAuthType" json:"supported_wifi_direct_auth_types,omitempty"`
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
 }
 
 // Default values for MediumMetadata fields.
@@ -2586,6 +2651,13 @@ func (x *MediumMetadata) GetWifiHotspotStaUsableChannels() *WifiHotspotStaUsable
 func (x *MediumMetadata) GetMediumRole() *MediumRole {
 	if x != nil {
 		return x.MediumRole
+	}
+	return nil
+}
+
+func (x *MediumMetadata) GetSupportedWifiDirectAuthTypes() []MediumMetadata_WifiDirectAuthType {
+	if x != nil {
+		return x.SupportedWifiDirectAuthTypes
 	}
 	return nil
 }
@@ -4542,7 +4614,7 @@ const file_offline_wire_formats_proto_rawDesc = "" +
 	"\tEventType\x12\x16\n" +
 	"\x12UNKNOWN_EVENT_TYPE\x10\x00\x12\x17\n" +
 	"\x13CLIENT_INTRODUCTION\x10\x01\x12\x1b\n" +
-	"\x17CLIENT_INTRODUCTION_ACK\x10\x02\"\xe8\x06\n" +
+	"\x17CLIENT_INTRODUCTION_ACK\x10\x02\"\x89\t\n" +
 	"\x0eMediumMetadata\x12$\n" +
 	"\x0esupports_5_ghz\x18\x01 \x01(\bR\fsupports5Ghz\x12\x14\n" +
 	"\x05bssid\x18\x02 \x01(\tR\x05bssid\x12\x1d\n" +
@@ -4558,7 +4630,13 @@ const file_offline_wire_formats_proto_rawDesc = "" +
 	" \x01(\v24.location.nearby.connections.WifiAwareUsableChannelsR\x17wifiAwareUsableChannels\x12\x81\x01\n" +
 	" wifi_hotspot_sta_usable_channels\x18\v \x01(\v29.location.nearby.connections.WifiHotspotStaUsableChannelsR\x1cwifiHotspotStaUsableChannels\x12H\n" +
 	"\vmedium_role\x18\f \x01(\v2'.location.nearby.connections.MediumRoleR\n" +
-	"mediumRole\"3\n" +
+	"mediumRole\x12\x8a\x01\n" +
+	" supported_wifi_direct_auth_types\x18\r \x03(\x0e2>.location.nearby.connections.MediumMetadata.WifiDirectAuthTypeB\x02\x10\x01R\x1csupportedWifiDirectAuthTypes\"\x91\x01\n" +
+	"\x12WifiDirectAuthType\x12\x1c\n" +
+	"\x18WIFI_DIRECT_TYPE_UNKNOWN\x10\x00\x12\x1d\n" +
+	"\x19WIFI_DIRECT_WITH_PASSWORD\x10\x01\x12\x1c\n" +
+	"\x14WIFI_DIRECT_WITH_PIN\x10\x02\x1a\x02\b\x01\x12 \n" +
+	"\x1cWIFI_DIRECT_WITH_DEVICE_NAME\x10\x03\"3\n" +
 	"\x11AvailableChannels\x12\x1e\n" +
 	"\bchannels\x18\x01 \x03(\x05B\x02\x10\x01R\bchannels\"=\n" +
 	"\x1bWifiDirectCliUsableChannels\x12\x1e\n" +
@@ -4646,7 +4724,7 @@ func file_offline_wire_formats_proto_rawDescGZIP() []byte {
 	return file_offline_wire_formats_proto_rawDescData
 }
 
-var file_offline_wire_formats_proto_enumTypes = make([]protoimpl.EnumInfo, 18)
+var file_offline_wire_formats_proto_enumTypes = make([]protoimpl.EnumInfo, 19)
 var file_offline_wire_formats_proto_msgTypes = make([]protoimpl.MessageInfo, 42)
 var file_offline_wire_formats_proto_goTypes = []any{
 	(EndpointType)(0),                                                // 0: location.nearby.connections.EndpointType
@@ -4664,122 +4742,124 @@ var file_offline_wire_formats_proto_goTypes = []any{
 	(BandwidthUpgradeRetryFrame_Medium)(0),                           // 12: location.nearby.connections.BandwidthUpgradeRetryFrame.Medium
 	(AutoResumeFrame_EventType)(0),                                   // 13: location.nearby.connections.AutoResumeFrame.EventType
 	(AutoReconnectFrame_EventType)(0),                                // 14: location.nearby.connections.AutoReconnectFrame.EventType
-	(LocationStandard_Format)(0),                                     // 15: location.nearby.connections.LocationStandard.Format
-	(OsInfo_OsType)(0),                                               // 16: location.nearby.connections.OsInfo.OsType
-	(PresenceDevice_DeviceType)(0),                                   // 17: location.nearby.connections.PresenceDevice.DeviceType
-	(*OfflineFrame)(nil),                                             // 18: location.nearby.connections.OfflineFrame
-	(*V1Frame)(nil),                                                  // 19: location.nearby.connections.V1Frame
-	(*ConnectionRequestFrame)(nil),                                   // 20: location.nearby.connections.ConnectionRequestFrame
-	(*ConnectionResponseFrame)(nil),                                  // 21: location.nearby.connections.ConnectionResponseFrame
-	(*PayloadTransferFrame)(nil),                                     // 22: location.nearby.connections.PayloadTransferFrame
-	(*ServiceAddress)(nil),                                           // 23: location.nearby.connections.ServiceAddress
-	(*BandwidthUpgradeNegotiationFrame)(nil),                         // 24: location.nearby.connections.BandwidthUpgradeNegotiationFrame
-	(*BandwidthUpgradeRetryFrame)(nil),                               // 25: location.nearby.connections.BandwidthUpgradeRetryFrame
-	(*KeepAliveFrame)(nil),                                           // 26: location.nearby.connections.KeepAliveFrame
-	(*DisconnectionFrame)(nil),                                       // 27: location.nearby.connections.DisconnectionFrame
-	(*PairedKeyEncryptionFrame)(nil),                                 // 28: location.nearby.connections.PairedKeyEncryptionFrame
-	(*AuthenticationMessageFrame)(nil),                               // 29: location.nearby.connections.AuthenticationMessageFrame
-	(*AuthenticationResultFrame)(nil),                                // 30: location.nearby.connections.AuthenticationResultFrame
-	(*AutoResumeFrame)(nil),                                          // 31: location.nearby.connections.AutoResumeFrame
-	(*AutoReconnectFrame)(nil),                                       // 32: location.nearby.connections.AutoReconnectFrame
-	(*MediumMetadata)(nil),                                           // 33: location.nearby.connections.MediumMetadata
-	(*AvailableChannels)(nil),                                        // 34: location.nearby.connections.AvailableChannels
-	(*WifiDirectCliUsableChannels)(nil),                              // 35: location.nearby.connections.WifiDirectCliUsableChannels
-	(*WifiLanUsableChannels)(nil),                                    // 36: location.nearby.connections.WifiLanUsableChannels
-	(*WifiAwareUsableChannels)(nil),                                  // 37: location.nearby.connections.WifiAwareUsableChannels
-	(*WifiHotspotStaUsableChannels)(nil),                             // 38: location.nearby.connections.WifiHotspotStaUsableChannels
-	(*MediumRole)(nil),                                               // 39: location.nearby.connections.MediumRole
-	(*LocationHint)(nil),                                             // 40: location.nearby.connections.LocationHint
-	(*LocationStandard)(nil),                                         // 41: location.nearby.connections.LocationStandard
-	(*OsInfo)(nil),                                                   // 42: location.nearby.connections.OsInfo
-	(*ConnectionsDevice)(nil),                                        // 43: location.nearby.connections.ConnectionsDevice
-	(*PresenceDevice)(nil),                                           // 44: location.nearby.connections.PresenceDevice
-	(*PayloadTransferFrame_PayloadHeader)(nil),                       // 45: location.nearby.connections.PayloadTransferFrame.PayloadHeader
-	(*PayloadTransferFrame_PayloadChunk)(nil),                        // 46: location.nearby.connections.PayloadTransferFrame.PayloadChunk
-	(*PayloadTransferFrame_ControlMessage)(nil),                      // 47: location.nearby.connections.PayloadTransferFrame.ControlMessage
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo)(nil),         // 48: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo
-	(*BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel)(nil), // 49: location.nearby.connections.BandwidthUpgradeNegotiationFrame.SafeToClosePriorChannel
-	(*BandwidthUpgradeNegotiationFrame_ClientIntroduction)(nil),      // 50: location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroduction
-	(*BandwidthUpgradeNegotiationFrame_ClientIntroductionAck)(nil),   // 51: location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroductionAck
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials)(nil), // 52: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket)(nil),          // 53: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiLanSocket
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials)(nil),   // 54: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.BluetoothCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials)(nil),   // 55: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiAwareCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials)(nil),  // 56: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiDirectCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials)(nil),      // 57: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials)(nil),        // 58: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.AwdlCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest)(nil),     // 59: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest
+	(MediumMetadata_WifiDirectAuthType)(0),                           // 15: location.nearby.connections.MediumMetadata.WifiDirectAuthType
+	(LocationStandard_Format)(0),                                     // 16: location.nearby.connections.LocationStandard.Format
+	(OsInfo_OsType)(0),                                               // 17: location.nearby.connections.OsInfo.OsType
+	(PresenceDevice_DeviceType)(0),                                   // 18: location.nearby.connections.PresenceDevice.DeviceType
+	(*OfflineFrame)(nil),                                             // 19: location.nearby.connections.OfflineFrame
+	(*V1Frame)(nil),                                                  // 20: location.nearby.connections.V1Frame
+	(*ConnectionRequestFrame)(nil),                                   // 21: location.nearby.connections.ConnectionRequestFrame
+	(*ConnectionResponseFrame)(nil),                                  // 22: location.nearby.connections.ConnectionResponseFrame
+	(*PayloadTransferFrame)(nil),                                     // 23: location.nearby.connections.PayloadTransferFrame
+	(*ServiceAddress)(nil),                                           // 24: location.nearby.connections.ServiceAddress
+	(*BandwidthUpgradeNegotiationFrame)(nil),                         // 25: location.nearby.connections.BandwidthUpgradeNegotiationFrame
+	(*BandwidthUpgradeRetryFrame)(nil),                               // 26: location.nearby.connections.BandwidthUpgradeRetryFrame
+	(*KeepAliveFrame)(nil),                                           // 27: location.nearby.connections.KeepAliveFrame
+	(*DisconnectionFrame)(nil),                                       // 28: location.nearby.connections.DisconnectionFrame
+	(*PairedKeyEncryptionFrame)(nil),                                 // 29: location.nearby.connections.PairedKeyEncryptionFrame
+	(*AuthenticationMessageFrame)(nil),                               // 30: location.nearby.connections.AuthenticationMessageFrame
+	(*AuthenticationResultFrame)(nil),                                // 31: location.nearby.connections.AuthenticationResultFrame
+	(*AutoResumeFrame)(nil),                                          // 32: location.nearby.connections.AutoResumeFrame
+	(*AutoReconnectFrame)(nil),                                       // 33: location.nearby.connections.AutoReconnectFrame
+	(*MediumMetadata)(nil),                                           // 34: location.nearby.connections.MediumMetadata
+	(*AvailableChannels)(nil),                                        // 35: location.nearby.connections.AvailableChannels
+	(*WifiDirectCliUsableChannels)(nil),                              // 36: location.nearby.connections.WifiDirectCliUsableChannels
+	(*WifiLanUsableChannels)(nil),                                    // 37: location.nearby.connections.WifiLanUsableChannels
+	(*WifiAwareUsableChannels)(nil),                                  // 38: location.nearby.connections.WifiAwareUsableChannels
+	(*WifiHotspotStaUsableChannels)(nil),                             // 39: location.nearby.connections.WifiHotspotStaUsableChannels
+	(*MediumRole)(nil),                                               // 40: location.nearby.connections.MediumRole
+	(*LocationHint)(nil),                                             // 41: location.nearby.connections.LocationHint
+	(*LocationStandard)(nil),                                         // 42: location.nearby.connections.LocationStandard
+	(*OsInfo)(nil),                                                   // 43: location.nearby.connections.OsInfo
+	(*ConnectionsDevice)(nil),                                        // 44: location.nearby.connections.ConnectionsDevice
+	(*PresenceDevice)(nil),                                           // 45: location.nearby.connections.PresenceDevice
+	(*PayloadTransferFrame_PayloadHeader)(nil),                       // 46: location.nearby.connections.PayloadTransferFrame.PayloadHeader
+	(*PayloadTransferFrame_PayloadChunk)(nil),                        // 47: location.nearby.connections.PayloadTransferFrame.PayloadChunk
+	(*PayloadTransferFrame_ControlMessage)(nil),                      // 48: location.nearby.connections.PayloadTransferFrame.ControlMessage
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo)(nil),         // 49: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo
+	(*BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel)(nil), // 50: location.nearby.connections.BandwidthUpgradeNegotiationFrame.SafeToClosePriorChannel
+	(*BandwidthUpgradeNegotiationFrame_ClientIntroduction)(nil),      // 51: location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroduction
+	(*BandwidthUpgradeNegotiationFrame_ClientIntroductionAck)(nil),   // 52: location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroductionAck
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials)(nil), // 53: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket)(nil),          // 54: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiLanSocket
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials)(nil),   // 55: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.BluetoothCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials)(nil),   // 56: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiAwareCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials)(nil),  // 57: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiDirectCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials)(nil),      // 58: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials)(nil),        // 59: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.AwdlCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest)(nil),     // 60: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest
 }
 var file_offline_wire_formats_proto_depIdxs = []int32{
 	1,  // 0: location.nearby.connections.OfflineFrame.version:type_name -> location.nearby.connections.OfflineFrame.Version
-	19, // 1: location.nearby.connections.OfflineFrame.v1:type_name -> location.nearby.connections.V1Frame
+	20, // 1: location.nearby.connections.OfflineFrame.v1:type_name -> location.nearby.connections.V1Frame
 	2,  // 2: location.nearby.connections.V1Frame.type:type_name -> location.nearby.connections.V1Frame.FrameType
-	20, // 3: location.nearby.connections.V1Frame.connection_request:type_name -> location.nearby.connections.ConnectionRequestFrame
-	21, // 4: location.nearby.connections.V1Frame.connection_response:type_name -> location.nearby.connections.ConnectionResponseFrame
-	22, // 5: location.nearby.connections.V1Frame.payload_transfer:type_name -> location.nearby.connections.PayloadTransferFrame
-	24, // 6: location.nearby.connections.V1Frame.bandwidth_upgrade_negotiation:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame
-	26, // 7: location.nearby.connections.V1Frame.keep_alive:type_name -> location.nearby.connections.KeepAliveFrame
-	27, // 8: location.nearby.connections.V1Frame.disconnection:type_name -> location.nearby.connections.DisconnectionFrame
-	28, // 9: location.nearby.connections.V1Frame.paired_key_encryption:type_name -> location.nearby.connections.PairedKeyEncryptionFrame
-	29, // 10: location.nearby.connections.V1Frame.authentication_message:type_name -> location.nearby.connections.AuthenticationMessageFrame
-	30, // 11: location.nearby.connections.V1Frame.authentication_result:type_name -> location.nearby.connections.AuthenticationResultFrame
-	31, // 12: location.nearby.connections.V1Frame.auto_resume:type_name -> location.nearby.connections.AutoResumeFrame
-	32, // 13: location.nearby.connections.V1Frame.auto_reconnect:type_name -> location.nearby.connections.AutoReconnectFrame
-	25, // 14: location.nearby.connections.V1Frame.bandwidth_upgrade_retry:type_name -> location.nearby.connections.BandwidthUpgradeRetryFrame
+	21, // 3: location.nearby.connections.V1Frame.connection_request:type_name -> location.nearby.connections.ConnectionRequestFrame
+	22, // 4: location.nearby.connections.V1Frame.connection_response:type_name -> location.nearby.connections.ConnectionResponseFrame
+	23, // 5: location.nearby.connections.V1Frame.payload_transfer:type_name -> location.nearby.connections.PayloadTransferFrame
+	25, // 6: location.nearby.connections.V1Frame.bandwidth_upgrade_negotiation:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame
+	27, // 7: location.nearby.connections.V1Frame.keep_alive:type_name -> location.nearby.connections.KeepAliveFrame
+	28, // 8: location.nearby.connections.V1Frame.disconnection:type_name -> location.nearby.connections.DisconnectionFrame
+	29, // 9: location.nearby.connections.V1Frame.paired_key_encryption:type_name -> location.nearby.connections.PairedKeyEncryptionFrame
+	30, // 10: location.nearby.connections.V1Frame.authentication_message:type_name -> location.nearby.connections.AuthenticationMessageFrame
+	31, // 11: location.nearby.connections.V1Frame.authentication_result:type_name -> location.nearby.connections.AuthenticationResultFrame
+	32, // 12: location.nearby.connections.V1Frame.auto_resume:type_name -> location.nearby.connections.AutoResumeFrame
+	33, // 13: location.nearby.connections.V1Frame.auto_reconnect:type_name -> location.nearby.connections.AutoReconnectFrame
+	26, // 14: location.nearby.connections.V1Frame.bandwidth_upgrade_retry:type_name -> location.nearby.connections.BandwidthUpgradeRetryFrame
 	3,  // 15: location.nearby.connections.ConnectionRequestFrame.mediums:type_name -> location.nearby.connections.ConnectionRequestFrame.Medium
-	33, // 16: location.nearby.connections.ConnectionRequestFrame.medium_metadata:type_name -> location.nearby.connections.MediumMetadata
-	43, // 17: location.nearby.connections.ConnectionRequestFrame.connections_device:type_name -> location.nearby.connections.ConnectionsDevice
-	44, // 18: location.nearby.connections.ConnectionRequestFrame.presence_device:type_name -> location.nearby.connections.PresenceDevice
+	34, // 16: location.nearby.connections.ConnectionRequestFrame.medium_metadata:type_name -> location.nearby.connections.MediumMetadata
+	44, // 17: location.nearby.connections.ConnectionRequestFrame.connections_device:type_name -> location.nearby.connections.ConnectionsDevice
+	45, // 18: location.nearby.connections.ConnectionRequestFrame.presence_device:type_name -> location.nearby.connections.PresenceDevice
 	4,  // 19: location.nearby.connections.ConnectionRequestFrame.connection_mode:type_name -> location.nearby.connections.ConnectionRequestFrame.ConnectionMode
-	40, // 20: location.nearby.connections.ConnectionRequestFrame.location_hint:type_name -> location.nearby.connections.LocationHint
+	41, // 20: location.nearby.connections.ConnectionRequestFrame.location_hint:type_name -> location.nearby.connections.LocationHint
 	5,  // 21: location.nearby.connections.ConnectionResponseFrame.response:type_name -> location.nearby.connections.ConnectionResponseFrame.ResponseStatus
-	42, // 22: location.nearby.connections.ConnectionResponseFrame.os_info:type_name -> location.nearby.connections.OsInfo
-	40, // 23: location.nearby.connections.ConnectionResponseFrame.location_hint:type_name -> location.nearby.connections.LocationHint
+	43, // 22: location.nearby.connections.ConnectionResponseFrame.os_info:type_name -> location.nearby.connections.OsInfo
+	41, // 23: location.nearby.connections.ConnectionResponseFrame.location_hint:type_name -> location.nearby.connections.LocationHint
 	6,  // 24: location.nearby.connections.PayloadTransferFrame.packet_type:type_name -> location.nearby.connections.PayloadTransferFrame.PacketType
-	45, // 25: location.nearby.connections.PayloadTransferFrame.payload_header:type_name -> location.nearby.connections.PayloadTransferFrame.PayloadHeader
-	46, // 26: location.nearby.connections.PayloadTransferFrame.payload_chunk:type_name -> location.nearby.connections.PayloadTransferFrame.PayloadChunk
-	47, // 27: location.nearby.connections.PayloadTransferFrame.control_message:type_name -> location.nearby.connections.PayloadTransferFrame.ControlMessage
+	46, // 25: location.nearby.connections.PayloadTransferFrame.payload_header:type_name -> location.nearby.connections.PayloadTransferFrame.PayloadHeader
+	47, // 26: location.nearby.connections.PayloadTransferFrame.payload_chunk:type_name -> location.nearby.connections.PayloadTransferFrame.PayloadChunk
+	48, // 27: location.nearby.connections.PayloadTransferFrame.control_message:type_name -> location.nearby.connections.PayloadTransferFrame.ControlMessage
 	10, // 28: location.nearby.connections.BandwidthUpgradeNegotiationFrame.event_type:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.EventType
-	48, // 29: location.nearby.connections.BandwidthUpgradeNegotiationFrame.upgrade_path_info:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo
-	50, // 30: location.nearby.connections.BandwidthUpgradeNegotiationFrame.client_introduction:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroduction
-	51, // 31: location.nearby.connections.BandwidthUpgradeNegotiationFrame.client_introduction_ack:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroductionAck
-	49, // 32: location.nearby.connections.BandwidthUpgradeNegotiationFrame.safe_to_close_prior_channel:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.SafeToClosePriorChannel
+	49, // 29: location.nearby.connections.BandwidthUpgradeNegotiationFrame.upgrade_path_info:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo
+	51, // 30: location.nearby.connections.BandwidthUpgradeNegotiationFrame.client_introduction:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroduction
+	52, // 31: location.nearby.connections.BandwidthUpgradeNegotiationFrame.client_introduction_ack:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroductionAck
+	50, // 32: location.nearby.connections.BandwidthUpgradeNegotiationFrame.safe_to_close_prior_channel:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.SafeToClosePriorChannel
 	12, // 33: location.nearby.connections.BandwidthUpgradeRetryFrame.supported_medium:type_name -> location.nearby.connections.BandwidthUpgradeRetryFrame.Medium
 	13, // 34: location.nearby.connections.AutoResumeFrame.event_type:type_name -> location.nearby.connections.AutoResumeFrame.EventType
 	14, // 35: location.nearby.connections.AutoReconnectFrame.event_type:type_name -> location.nearby.connections.AutoReconnectFrame.EventType
-	34, // 36: location.nearby.connections.MediumMetadata.available_channels:type_name -> location.nearby.connections.AvailableChannels
-	35, // 37: location.nearby.connections.MediumMetadata.wifi_direct_cli_usable_channels:type_name -> location.nearby.connections.WifiDirectCliUsableChannels
-	36, // 38: location.nearby.connections.MediumMetadata.wifi_lan_usable_channels:type_name -> location.nearby.connections.WifiLanUsableChannels
-	37, // 39: location.nearby.connections.MediumMetadata.wifi_aware_usable_channels:type_name -> location.nearby.connections.WifiAwareUsableChannels
-	38, // 40: location.nearby.connections.MediumMetadata.wifi_hotspot_sta_usable_channels:type_name -> location.nearby.connections.WifiHotspotStaUsableChannels
-	39, // 41: location.nearby.connections.MediumMetadata.medium_role:type_name -> location.nearby.connections.MediumRole
-	15, // 42: location.nearby.connections.LocationHint.format:type_name -> location.nearby.connections.LocationStandard.Format
-	16, // 43: location.nearby.connections.OsInfo.type:type_name -> location.nearby.connections.OsInfo.OsType
-	0,  // 44: location.nearby.connections.ConnectionsDevice.endpoint_type:type_name -> location.nearby.connections.EndpointType
-	0,  // 45: location.nearby.connections.PresenceDevice.endpoint_type:type_name -> location.nearby.connections.EndpointType
-	17, // 46: location.nearby.connections.PresenceDevice.device_type:type_name -> location.nearby.connections.PresenceDevice.DeviceType
-	3,  // 47: location.nearby.connections.PresenceDevice.discovery_medium:type_name -> location.nearby.connections.ConnectionRequestFrame.Medium
-	7,  // 48: location.nearby.connections.PayloadTransferFrame.PayloadHeader.type:type_name -> location.nearby.connections.PayloadTransferFrame.PayloadHeader.PayloadType
-	9,  // 49: location.nearby.connections.PayloadTransferFrame.ControlMessage.event:type_name -> location.nearby.connections.PayloadTransferFrame.ControlMessage.EventType
-	11, // 50: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.medium:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.Medium
-	52, // 51: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_hotspot_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentials
-	53, // 52: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_lan_socket:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiLanSocket
-	54, // 53: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.bluetooth_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.BluetoothCredentials
-	55, // 54: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_aware_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiAwareCredentials
-	56, // 55: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_direct_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiDirectCredentials
-	57, // 56: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.web_rtc_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials
-	58, // 57: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.awdl_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.AwdlCredentials
-	59, // 58: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.upgrade_path_request:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest
-	23, // 59: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentials.address_candidates:type_name -> location.nearby.connections.ServiceAddress
-	23, // 60: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiLanSocket.address_candidates:type_name -> location.nearby.connections.ServiceAddress
-	40, // 61: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials.location_hint:type_name -> location.nearby.connections.LocationHint
-	11, // 62: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest.mediums:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.Medium
-	33, // 63: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest.medium_meta_data:type_name -> location.nearby.connections.MediumMetadata
-	64, // [64:64] is the sub-list for method output_type
-	64, // [64:64] is the sub-list for method input_type
-	64, // [64:64] is the sub-list for extension type_name
-	64, // [64:64] is the sub-list for extension extendee
-	0,  // [0:64] is the sub-list for field type_name
+	35, // 36: location.nearby.connections.MediumMetadata.available_channels:type_name -> location.nearby.connections.AvailableChannels
+	36, // 37: location.nearby.connections.MediumMetadata.wifi_direct_cli_usable_channels:type_name -> location.nearby.connections.WifiDirectCliUsableChannels
+	37, // 38: location.nearby.connections.MediumMetadata.wifi_lan_usable_channels:type_name -> location.nearby.connections.WifiLanUsableChannels
+	38, // 39: location.nearby.connections.MediumMetadata.wifi_aware_usable_channels:type_name -> location.nearby.connections.WifiAwareUsableChannels
+	39, // 40: location.nearby.connections.MediumMetadata.wifi_hotspot_sta_usable_channels:type_name -> location.nearby.connections.WifiHotspotStaUsableChannels
+	40, // 41: location.nearby.connections.MediumMetadata.medium_role:type_name -> location.nearby.connections.MediumRole
+	15, // 42: location.nearby.connections.MediumMetadata.supported_wifi_direct_auth_types:type_name -> location.nearby.connections.MediumMetadata.WifiDirectAuthType
+	16, // 43: location.nearby.connections.LocationHint.format:type_name -> location.nearby.connections.LocationStandard.Format
+	17, // 44: location.nearby.connections.OsInfo.type:type_name -> location.nearby.connections.OsInfo.OsType
+	0,  // 45: location.nearby.connections.ConnectionsDevice.endpoint_type:type_name -> location.nearby.connections.EndpointType
+	0,  // 46: location.nearby.connections.PresenceDevice.endpoint_type:type_name -> location.nearby.connections.EndpointType
+	18, // 47: location.nearby.connections.PresenceDevice.device_type:type_name -> location.nearby.connections.PresenceDevice.DeviceType
+	3,  // 48: location.nearby.connections.PresenceDevice.discovery_medium:type_name -> location.nearby.connections.ConnectionRequestFrame.Medium
+	7,  // 49: location.nearby.connections.PayloadTransferFrame.PayloadHeader.type:type_name -> location.nearby.connections.PayloadTransferFrame.PayloadHeader.PayloadType
+	9,  // 50: location.nearby.connections.PayloadTransferFrame.ControlMessage.event:type_name -> location.nearby.connections.PayloadTransferFrame.ControlMessage.EventType
+	11, // 51: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.medium:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.Medium
+	53, // 52: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_hotspot_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentials
+	54, // 53: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_lan_socket:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiLanSocket
+	55, // 54: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.bluetooth_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.BluetoothCredentials
+	56, // 55: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_aware_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiAwareCredentials
+	57, // 56: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_direct_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiDirectCredentials
+	58, // 57: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.web_rtc_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials
+	59, // 58: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.awdl_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.AwdlCredentials
+	60, // 59: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.upgrade_path_request:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest
+	24, // 60: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentials.address_candidates:type_name -> location.nearby.connections.ServiceAddress
+	24, // 61: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiLanSocket.address_candidates:type_name -> location.nearby.connections.ServiceAddress
+	41, // 62: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials.location_hint:type_name -> location.nearby.connections.LocationHint
+	11, // 63: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest.mediums:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.Medium
+	34, // 64: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest.medium_meta_data:type_name -> location.nearby.connections.MediumMetadata
+	65, // [65:65] is the sub-list for method output_type
+	65, // [65:65] is the sub-list for method input_type
+	65, // [65:65] is the sub-list for extension type_name
+	65, // [65:65] is the sub-list for extension extendee
+	0,  // [0:65] is the sub-list for field type_name
 }
 
 func init() { file_offline_wire_formats_proto_init() }
@@ -4796,7 +4876,7 @@ func file_offline_wire_formats_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_offline_wire_formats_proto_rawDesc), len(file_offline_wire_formats_proto_rawDesc)),
-			NumEnums:      18,
+			NumEnums:      19,
 			NumMessages:   42,
 			NumExtensions: 0,
 			NumServices:   0,

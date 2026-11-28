@@ -19,6 +19,10 @@ const (
 	QuickShareUUID = "0000fef3-0000-1000-8000-00805f9b34fb"
 	// Slot0CharUUID is the Nearby Connections GATT advertisement slot-0 characteristic.
 	Slot0CharUUID = "00000000-0000-3000-8000-000000000000"
+	// WeaveToPeripheralUUID receives fragmented Weave GATT writes (phone -> PC).
+	WeaveToPeripheralUUID = "00000100-0004-1000-8000-001a11000101"
+	// WeaveFromPeripheralUUID sends fragmented Weave GATT notifications (PC -> phone).
+	WeaveFromPeripheralUUID = "00000100-0004-1000-8000-001a11000102"
 )
 
 var (

@@ -4,11 +4,14 @@ package bt
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 )
 
@@ -20,7 +23,8 @@ func leAddrTypeCode(addrType string) uint8 {
 }
 
 // DialBLEL2CAP connects to a remote Quick Share device over Bluetooth LE L2CAP CoC
-// using its advertised dynamic PSM and performs Nearby's L2CAP validation + BlePacket handshake.
+// using its advertised dynamic PSM and performs Nearby's L2CAP handshake (trying
+// GmsCore u32-framed first, falling back to bare C++ commands if needed).
 func DialBLEL2CAP(ctx context.Context, addr [6]byte, addrType string, psm uint16) (net.Conn, error) {
 	if psm == 0 {
 		return nil, fmt.Errorf("invalid zero BLE L2CAP PSM")
@@ -29,8 +33,18 @@ func DialBLEL2CAP(ctx context.Context, addr [6]byte, addrType string, psm uint16
 	if releaseAgent != nil {
 		defer releaseAgent()
 	}
+
+	// Drop any cached BlueZ discovery ACL to this address and allow HCI to settle
+	// so L2CAP connect() does not immediately return an unestablished ENOTCONN socket.
+	disconnectBluezLEDevice(addr)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(400 * time.Millisecond):
+	}
+
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < 3; attempt++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -38,29 +52,57 @@ func DialBLEL2CAP(ctx context.Context, addr [6]byte, addrType string, psm uint16
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(350 * time.Millisecond):
+			case <-time.After(500 * time.Millisecond):
 			}
 		}
-		conn, err := dialBLEL2CAPOnce(ctx, addr, addrType, psm)
+		useBare := attempt == 2
+		conn, err := dialBLEL2CAPOnce(ctx, addr, addrType, psm, useBare)
 		if err == nil {
 			return conn, nil
 		}
 		lastErr = err
-		if !isTransientBTConnectErr(err) {
+		if !isTransientBTConnectErr(err) && !errors.Is(err, unix.ENOTCONN) {
+			// Still allow bare fallback if u32 handshake was rejected by a C++ peer.
+			if attempt == 0 {
+				continue
+			}
 			break
 		}
 	}
 	return nil, lastErr
 }
 
-func dialBLEL2CAPOnce(ctx context.Context, addr [6]byte, addrType string, psm uint16) (net.Conn, error) {
+func disconnectBluezLEDevice(addr [6]byte) {
+	conn, err := dbus.SystemBus()
+	if err != nil {
+		return
+	}
+	macSuffix := strings.ToUpper(strings.ReplaceAll(FormatMAC(addr), ":", "_"))
+	var objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	if err := conn.Object(bluezService, "/").Call("org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).Store(&objs); err != nil {
+		return
+	}
+	dCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	for p, ifaces := range objs {
+		if _, ok := ifaces["org.bluez.Device1"]; !ok {
+			continue
+		}
+		if strings.HasSuffix(string(p), "/dev_"+macSuffix) {
+			_ = conn.Object(bluezService, p).CallWithContext(dCtx, "org.bluez.Device1.Disconnect", 0).Err
+		}
+	}
+}
+
+func dialBLEL2CAPOnce(ctx context.Context, addr [6]byte, addrType string, psm uint16, bare bool) (net.Conn, error) {
 	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_STREAM, unix.BTPROTO_L2CAP)
 	if err != nil {
 		return nil, fmt.Errorf("create BLE L2CAP socket: %w", err)
 	}
 	setBTSecurityLow(fd)
+	_ = unix.Bind(fd, &unix.SockaddrL2{PSM: 0, AddrType: unix.BDADDR_LE_PUBLIC})
 
-	dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	dialCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	if err := connectBTNonBlocking(dialCtx, fd, &unix.SockaddrL2{
 		PSM:      psm,
@@ -77,7 +119,30 @@ func dialBLEL2CAPOnce(ctx context.Context, addr [6]byte, addrType string, psm ui
 		return nil, err
 	}
 	_ = rawConn.SetDeadline(time.Now().Add(8 * time.Second))
-	framed, err := HandshakeBLEL2CAPClient(rawConn, quickShareSvcHash)
+
+	var framed net.Conn
+	if bare {
+		framed, err = handshakeBLEL2CAPClientBare(rawConn, quickShareSvcHash)
+	} else {
+		// Retry ENOTCONN on the first write when L2CAP ACL finishes establishing slightly after connect().
+		retryWrite := func(data []byte) error {
+			for i := 0; i < 10; i++ {
+				if _, wErr := rawConn.Write(data); wErr == nil {
+					return nil
+				} else if !errors.Is(wErr, unix.ENOTCONN) {
+					return wErr
+				}
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(250 * time.Millisecond):
+				}
+			}
+			_, wErr := rawConn.Write(data)
+			return wErr
+		}
+		framed, err = handshakeBLEL2CAPClientU32(rawConn, quickShareSvcHash, retryWrite)
+	}
 	if err != nil {
 		_ = rawConn.Close()
 		return nil, err

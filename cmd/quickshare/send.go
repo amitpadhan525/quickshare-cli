@@ -270,13 +270,36 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 		return discovery.Peer{}, errors.New("no Quick Share devices found (set target to Everyone on the same Wi-Fi network, or enable Bluetooth/use --qr)")
 	}
 
+	// Show Wi-Fi and freshly observed (Live) BLE peers ahead of stale/cached entries.
+	for i := 0; i < len(peers); i++ {
+		for j := i + 1; j < len(peers); j++ {
+			score := func(p discovery.Peer) int {
+				s := 0
+				if p.ViaWiFi {
+					s += 2
+				}
+				if p.Live {
+					s++
+				}
+				return s
+			}
+			if score(peers[j]) > score(peers[i]) {
+				peers[i], peers[j] = peers[j], peers[i]
+			}
+		}
+	}
+
 	fmt.Println("Found devices:")
 	for i, p := range peers {
 		name := p.Name
 		if name == "" {
 			name = "<hidden>"
 		}
-		fmt.Printf("  [%d] %-24s [%s] (%s, ID: %s, %s)\n", i+1, name, p.TransportLabel(), p.DeviceType, p.EndpointID, p.TargetSummary())
+		liveTag := ""
+		if p.Live && !p.ViaWiFi {
+			liveTag = " live"
+		}
+		fmt.Printf("  [%d] %-24s [%s%s] (%s, ID: %s, %s)\n", i+1, name, p.TransportLabel(), liveTag, p.DeviceType, p.EndpointID, p.TargetSummary())
 	}
 	if len(peers) == 1 {
 		ok, err := promptYesNo(ctx, fmt.Sprintf("Send to %q? [y/N]: ", peers[0].Name))
