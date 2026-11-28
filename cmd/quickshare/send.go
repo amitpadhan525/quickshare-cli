@@ -89,8 +89,7 @@ type sendConfig struct {
 }
 
 func executeSend(ctx context.Context, cfg sendConfig) error {
-	devType, err := protocol.ParseDeviceType(cfg.devTypeStr)
-	if err != nil {
+	if _, err := protocol.ParseDeviceType(cfg.devTypeStr); err != nil {
 		return err
 	}
 	endpointID, err := protocol.GenerateEndpointID()
@@ -128,6 +127,14 @@ func executeSend(ctx context.Context, cfg sendConfig) error {
 	}
 
 	fmt.Printf("Connecting to %q (%s, ID: %s)...\n", peer.Name, peer.DeviceType, peer.EndpointID)
+	return sendToPeer(ctx, endpointID, cfg, peer, qrPairing)
+}
+
+func sendToPeer(ctx context.Context, endpointID string, cfg sendConfig, peer discovery.Peer, qrPairing *qr.PairingSession) error {
+	devType, err := protocol.ParseDeviceType(cfg.devTypeStr)
+	if err != nil {
+		return err
+	}
 	conn, err := dialPeer(ctx, peer)
 	if err != nil {
 		return err

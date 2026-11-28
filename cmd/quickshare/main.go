@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -12,35 +13,34 @@ import (
 const version = "0.1.0"
 
 func main() {
-	if len(os.Args) < 2 {
-		printUsage()
-		os.Exit(2)
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	var err error
-	switch os.Args[1] {
-	case "receive", "recv", "listen":
-		err = runReceive(ctx, os.Args[2:])
-	case "send":
-		err = runSend(ctx, os.Args[2:])
-	case "discover", "scan", "ls":
-		err = runDiscover(ctx, os.Args[2:])
-	case "version", "-v", "--version":
-		fmt.Printf("quickshare %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
-		return
-	case "-h", "--help", "help":
-		printUsage()
-		return
-	default:
-		fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", os.Args[1])
-		printUsage()
-		os.Exit(2)
+	if len(os.Args) < 2 {
+		err = runInteractive(ctx)
+	} else {
+		switch os.Args[1] {
+		case "receive", "recv", "listen":
+			err = runReceive(ctx, os.Args[2:])
+		case "send":
+			err = runSend(ctx, os.Args[2:])
+		case "discover", "scan", "ls":
+			err = runDiscover(ctx, os.Args[2:])
+		case "version", "-v", "--version":
+			fmt.Printf("quickshare %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+			return
+		case "-h", "--help", "help":
+			printUsage()
+			return
+		default:
+			fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", os.Args[1])
+			printUsage()
+			os.Exit(2)
+		}
 	}
 
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
@@ -50,6 +50,7 @@ func printUsage() {
 	fmt.Print(`quickshare - Cross-platform Quick Share CLI (Android, Windows 11, Linux)
 
 Usage:
+  quickshare                 Start interactive mode (1. Send, 2. Receive)
   quickshare <command> [flags]
 
 Commands:

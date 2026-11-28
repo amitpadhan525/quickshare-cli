@@ -35,6 +35,14 @@ make dist
 
 ## Usage
 
+### Interactive mode (recommended)
+
+Run without arguments to open the interactive menu (`1. Send`, `2. Receive`, `0. Exit`):
+
+```bash
+quickshare
+```
+
 ### Receive files on Linux or Windows 11
 
 ```bash

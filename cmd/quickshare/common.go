@@ -45,6 +45,8 @@ func humanBytes(n int64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
+var stdinReader = bufio.NewReader(os.Stdin)
+
 func promptLine(ctx context.Context, prompt string) (string, error) {
 	fmt.Print(prompt)
 	ch := make(chan struct {
@@ -52,8 +54,7 @@ func promptLine(ctx context.Context, prompt string) (string, error) {
 		err  error
 	}, 1)
 	go func() {
-		reader := bufio.NewReader(os.Stdin)
-		line, err := reader.ReadString('\n')
+		line, err := stdinReader.ReadString('\n')
 		ch <- struct {
 			line string
 			err  error
