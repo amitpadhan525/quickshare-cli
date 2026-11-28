@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/amitpadhan525/quickshare-cli/internal/pb/connections"
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/sharing"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 )
@@ -160,52 +159,6 @@ func TestEndToEndTextAndURLTransfer(t *testing.T) {
 	}
 	if gotType != sharing.TextMetadata_URL || gotContent != "https://example.com/quickshare" {
 		t.Fatalf("got (%v, %q), want URL", gotType, gotContent)
-	}
-}
-
-func TestRandomInt64PositiveAndDebugLog(t *testing.T) {
-	for i := 0; i < 500; i++ {
-		v := randomInt64()
-		if v <= 0 {
-			t.Fatalf("randomInt64() returned non-positive value %d", v)
-		}
-	}
-}
-
-func TestReadConnectionResponseSkipsControlFrames(t *testing.T) {
-	serverConn, clientConn := net.Pipe()
-	defer serverConn.Close()
-	defer clientConn.Close()
-
-	wcServer := newWireConn(serverConn)
-	wcClient := newWireConn(clientConn)
-
-	ver := connections.OfflineFrame_V1
-	bwuType := connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION
-
-	go func() {
-		// Peer sends KEEP_ALIVE (requesting ack), reads our ack, sends BWU, then CONNECTION_RESPONSE.
-		_ = wcClient.sendKeepAlive(false)
-		_, _ = wcClient.readOfflineFrame()
-		_ = wcClient.writeOfflineFrame(&connections.OfflineFrame{
-			Version: &ver,
-			V1: &connections.V1Frame{
-				Type: &bwuType,
-			},
-		})
-		_ = wcClient.writeOfflineFrame(newConnectionResponseAcceptFrame())
-	}()
-
-	var debugs []string
-	resp, err := readConnectionResponse(wcServer, func(s string) { debugs = append(debugs, s) })
-	if err != nil {
-		t.Fatalf("readConnectionResponse failed: %v", err)
-	}
-	if resp.GetV1().GetConnectionResponse().GetResponse() != connections.ConnectionResponseFrame_ACCEPT {
-		t.Fatalf("expected ACCEPT response, got %v", resp.GetV1().GetConnectionResponse().GetResponse())
-	}
-	if len(debugs) != 3 {
-		t.Fatalf("expected 3 debug messages, got %d (%v)", len(debugs), debugs)
 	}
 }
 

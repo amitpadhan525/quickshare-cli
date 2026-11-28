@@ -34,7 +34,6 @@ type InboundCallbacks struct {
 	OnProgress func(progress TransferProgress)
 	OnText     func(title string, kind sharing.TextMetadata_Type, content string)
 	OnFileDone func(item FileItem)
-	OnDebug    func(msg string)
 }
 
 type incomingFileState struct {
@@ -85,7 +84,6 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 		Name:       remoteName,
 		DeviceType: epInfo.DeviceType,
 	}
-	debugLog(cb.OnDebug, "inbound ConnectionRequest from %q (%s, ID=%s, mediums=%v)", remote.Name, remote.DeviceType, remote.EndpointID, creq.GetMediums())
 
 	// 2. UKEY2 ClientInit -> ServerInit
 	clientInitRaw, err := wc.readFrame()
@@ -118,13 +116,16 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 	}
 
 	// 4. Plaintext ConnectionResponse exchange
-	if _, err := readConnectionResponse(wc, cb.OnDebug); err != nil {
+	respFrame, err := wc.readOfflineFrame()
+	if err != nil {
 		return fmt.Errorf("read ConnectionResponse: %w", err)
+	}
+	if respFrame.GetV1().GetType() != connections.V1Frame_CONNECTION_RESPONSE {
+		return fmt.Errorf("expected CONNECTION_RESPONSE, got %v", respFrame.GetV1().GetType())
 	}
 	if err := wc.writeOfflineFrame(newConnectionResponseAcceptFrame()); err != nil {
 		return fmt.Errorf("write ConnectionResponse: %w", err)
 	}
-	debugLog(cb.OnDebug, "sent plaintext ConnectionResponse(ACCEPT), switching to UKEY2 encryption")
 
 	wc.enableEncryption(ukeySess)
 	wc.startKeepAliveLoop()
@@ -159,7 +160,6 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 				return nil, res.err
 			}
 			frame := res.frame
-			debugLog(cb.OnDebug, "recv encrypted frame during setup: %v", frame.GetV1().GetType())
 			switch frame.GetV1().GetType() {
 			case connections.V1Frame_KEEP_ALIVE:
 				if !frame.GetV1().GetKeepAlive().GetAck() {

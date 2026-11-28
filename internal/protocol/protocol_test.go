@@ -77,37 +77,3 @@ func TestFrameRoundTrip(t *testing.T) {
 		t.Fatalf("ReadFrame = %q, want %q", got, want)
 	}
 }
-
-func TestParseEndpointInfoBare17Bytes(t *testing.T) {
-	// Samsung/Android endpoints can emit a bare 17-byte header without name bytes.
-	raw := make([]byte, 17)
-	raw[0] = byte(DevicePhone) << 1 // visible bit clear, phone type, 17 bytes total
-	for i := 1; i < 17; i++ {
-		raw[i] = byte(i)
-	}
-	info, err := ParseEndpointInfo(raw)
-	if err != nil {
-		t.Fatalf("ParseEndpointInfo(17 bytes) failed: %v", err)
-	}
-	if info.DeviceType != DevicePhone {
-		t.Fatalf("DeviceType = %v, want %v", info.DeviceType, DevicePhone)
-	}
-	if info.Name != "" {
-		t.Fatalf("expected empty Name for 17-byte header, got %q", info.Name)
-	}
-}
-
-func TestEndpointInfoStableIdentity(t *testing.T) {
-	ep := &EndpointInfo{Name: "SameHost", DeviceType: DeviceLaptop, Visible: true}
-	a, err := ep.Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := ep.Marshal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(a[1:17], b[1:17]) {
-		t.Fatalf("expected process-stable 16-byte identity across Marshal calls")
-	}
-}

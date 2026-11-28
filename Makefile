@@ -1,4 +1,4 @@
-VERSION ?= 0.1.8
+VERSION ?= 0.1.9
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: build test proto dist deb appimage clean

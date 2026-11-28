@@ -3,9 +3,7 @@ package session
 import (
 	"crypto/rand"
 	"encoding/binary"
-	"errors"
 	"fmt"
-	"math"
 	"mime"
 	"net"
 	"os"
@@ -74,59 +72,7 @@ func randomBytes(n int) ([]byte, error) {
 func randomInt64() int64 {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	v := int64(binary.LittleEndian.Uint64(b[:]) & math.MaxInt64)
-	if v == 0 {
-		return 1
-	}
-	return v
-}
-
-func debugLog(fn func(string), format string, args ...any) {
-	if fn != nil {
-		fn(fmt.Sprintf(format, args...))
-	}
-}
-
-func localIPv4(conn net.Conn) []byte {
-	if conn == nil {
-		return nil
-	}
-	tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr)
-	if !ok || tcpAddr == nil || tcpAddr.IP == nil {
-		return nil
-	}
-	ip4 := tcpAddr.IP.To4()
-	if ip4 == nil || ip4.IsLoopback() {
-		return nil
-	}
-	out := make([]byte, 4)
-	copy(out, ip4)
-	return out
-}
-
-func readConnectionResponse(wc *wireConn, onDebug func(string)) (*connections.OfflineFrame, error) {
-	for {
-		frame, err := wc.readOfflineFrame()
-		if err != nil {
-			return nil, err
-		}
-		ft := frame.GetV1().GetType()
-		debugLog(onDebug, "recv plaintext frame: %v", ft)
-		switch ft {
-		case connections.V1Frame_CONNECTION_RESPONSE:
-			return frame, nil
-		case connections.V1Frame_KEEP_ALIVE:
-			if !frame.GetV1().GetKeepAlive().GetAck() {
-				_ = wc.sendKeepAlive(true)
-			}
-		case connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION:
-			// Ignore early bandwidth-upgrade hints when already on Wi-Fi LAN TCP.
-		case connections.V1Frame_DISCONNECTION:
-			return nil, errors.New("peer disconnected during handshake")
-		default:
-			return nil, fmt.Errorf("expected CONNECTION_RESPONSE, got %v", ft)
-		}
-	}
+	return int64(binary.LittleEndian.Uint64(b[:]))
 }
 
 // wireConn serializes writes over a net.Conn and switches cleanly to UKEY2 encryption.

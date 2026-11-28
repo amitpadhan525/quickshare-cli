@@ -122,12 +122,6 @@ func ParseServiceInstanceName(instanceName string) (string, bool) {
 	return string(decoded[1:5]), true
 }
 
-var processIdentity [16]byte
-
-func init() {
-	_, _ = rand.Read(processIdentity[:])
-}
-
 // Marshal serializes EndpointInfo into its binary wire format.
 func (e *EndpointInfo) Marshal() ([]byte, error) {
 	var firstByte byte
@@ -136,9 +130,14 @@ func (e *EndpointInfo) Marshal() ([]byte, error) {
 	}
 	firstByte |= (byte(e.DeviceType) & 0x07) << 1
 
+	randMeta := make([]byte, 16)
+	if _, err := rand.Read(randMeta); err != nil {
+		return nil, fmt.Errorf("generate metadata salt: %w", err)
+	}
+
 	out := make([]byte, 0, 18+len(e.Name)+len(e.QRCodeData)+4)
 	out = append(out, firstByte)
-	out = append(out, processIdentity[:]...)
+	out = append(out, randMeta...)
 
 	if e.Visible {
 		nameBytes := truncateUTF8(e.Name, 255)
@@ -182,12 +181,6 @@ func ParseEndpointInfo(data []byte) (*EndpointInfo, error) {
 	}
 
 	offset := minEndpointInfoLen
-	if len(data) == minEndpointInfoLen {
-		// Samsung/Android endpoints can emit a bare 17-byte header without an
-		// embedded display name (see rquickshare#431); accept cleanly.
-		info.Visible = false
-		return info, nil
-	}
 	if visible {
 		if len(data) < offset+1 {
 			return nil, errors.New("endpoint info truncated before name length")

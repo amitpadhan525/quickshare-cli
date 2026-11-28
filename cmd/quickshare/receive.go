@@ -83,11 +83,6 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	fmt.Printf("  Device Name : %s (%s)\n", *name, devType)
 	fmt.Printf("  Endpoint ID : %s\n", endpointID)
 	fmt.Printf("  Listening   : TCP port %d (mDNS %s)\n", listenPort, protocol.ServiceType)
-	if bleActive, bleErr := adv.BLEReceiverStatus(); bleActive {
-		fmt.Printf("  Bluetooth   : BLE 0xFEF3 receiver wake-up active\n")
-	} else if bleErr != nil && *verbose {
-		fmt.Printf("  Bluetooth   : inactive (%v)\n", bleErr)
-	}
 	fmt.Printf("  Output Dir  : %s\n", resolvedDir)
 	if isUFWActive() {
 		fmt.Printf("  Firewall    : ufw is active! Allow incoming transfers with:\n")
@@ -112,16 +107,9 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 			} else {
 				fmt.Printf("\nIncoming connection from %s, negotiating...\n", c.RemoteAddr())
 			}
-			var onDebug func(string)
-			if *verbose {
-				onDebug = func(msg string) {
-					fmt.Printf("  [proto] %s\n", msg)
-				}
-			}
 			var progressPrinted bool
 			err := session.HandleInbound(ctx, c, session.InboundCallbacks{
 				OutputDir: resolvedDir,
-				OnDebug:   onDebug,
 				OnConsent: func(consentCtx context.Context, offer session.IncomingOffer) (bool, error) {
 					promptMu.Lock()
 					defer promptMu.Unlock()

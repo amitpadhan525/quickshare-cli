@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/amitpadhan525/quickshare-cli/internal/ble"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 	"github.com/grandcat/zeroconf"
 )
@@ -49,23 +48,12 @@ func (p Peer) Addrs() []string {
 	return append(v4, v6...)
 }
 
-// Advertiser publishes this device's Quick Share mDNS service (and optional Linux BLE 0xFEF3).
+// Advertiser publishes this device's Quick Share mDNS service.
 type Advertiser struct {
-	server    *zeroconf.Server
-	bleCancel context.CancelFunc
-	bleStop   func()
-	bleErr    error
+	server *zeroconf.Server
 }
 
-// BLEReceiverStatus reports whether Linux BLE 0xFEF3 receiver advertising started.
-func (a *Advertiser) BLEReceiverStatus() (bool, error) {
-	if a == nil {
-		return false, nil
-	}
-	return a.bleStop != nil, a.bleErr
-}
-
-// Advertise starts mDNS (and best-effort BLE 0xFEF3) advertisement for the given endpoint and listening TCP port.
+// Advertise starts mDNS advertisement for the given endpoint and listening TCP port.
 func Advertise(endpointID string, info *protocol.EndpointInfo, port int) (*Advertiser, error) {
 	instanceName, err := protocol.BuildServiceInstanceName(endpointID)
 	if err != nil {
@@ -108,16 +96,7 @@ func Advertise(endpointID string, info *protocol.EndpointInfo, port int) (*Adver
 	if err != nil {
 		return nil, fmt.Errorf("register mDNS service: %w", err)
 	}
-
-	bleCtx, bleCancel := context.WithCancel(context.Background())
-	bleStop, bleErr := ble.StartReceiverAdvert(bleCtx, endpointID, info)
-
-	return &Advertiser{
-		server:    srv,
-		bleCancel: bleCancel,
-		bleStop:   bleStop,
-		bleErr:    bleErr,
-	}, nil
+	return &Advertiser{server: srv}, nil
 }
 
 func advertisedIPs(ifaces []net.Interface) []string {
@@ -152,30 +131,15 @@ func advertisedIPs(ifaces []net.Interface) []string {
 	return append(v4, v6...)
 }
 
-// Close stops advertising the mDNS and BLE services.
+// Close stops advertising the mDNS service.
 func (a *Advertiser) Close() {
-	if a == nil {
-		return
-	}
-	if a.bleStop != nil {
-		a.bleStop()
-	}
-	if a.bleCancel != nil {
-		a.bleCancel()
-	}
-	if a.server != nil {
+	if a != nil && a.server != nil {
 		a.server.Shutdown()
 	}
 }
 
 // Browse listens for Quick Share peers until ctx is canceled.
-// On Linux with Bluetooth enabled, it also emits a 0xFE2C BLE FastInit wake-up
-// broadcast so Samsung Galaxy phones start advertising on mDNS.
 func Browse(ctx context.Context, selfEndpointID string, onPeer func(Peer)) error {
-	if stopBLE, err := ble.StartFastInit(ctx); err == nil && stopBLE != nil {
-		defer stopBLE()
-	}
-
 	ifaces := multicastInterfaces()
 	var opts []zeroconf.ClientOption
 	if len(ifaces) > 0 {
@@ -271,19 +235,9 @@ func parseServiceEntry(entry *zeroconf.ServiceEntry, selfEndpointID string) (Pee
 		return Peer{}, false
 	}
 
-	name := info.Name
-	if name == "" && len(info.QRCodeData) == 0 {
-		host := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(entry.HostName), "."), ".local")
-		if host != "" && host != endpointID {
-			name = host
-		} else {
-			name = "Quick Share (" + endpointID + ")"
-		}
-	}
-
 	return Peer{
 		EndpointID: endpointID,
-		Name:       name,
+		Name:       info.Name,
 		DeviceType: info.DeviceType,
 		Visible:    info.Visible,
 		QRCodeData: info.QRCodeData,

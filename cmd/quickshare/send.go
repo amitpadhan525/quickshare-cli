@@ -30,7 +30,6 @@ func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 	urlFlag := fsFlags.String("url", "", "Send a URL instead of files")
 	useQR := fsFlags.Bool("qr", false, "Display a Quick Share QR code for phone/tablet pairing")
 	timeout := fsFlags.Duration("timeout", 0, "Discovery timeout (default from config)")
-	verbose := fsFlags.Bool("verbose", appCfg.Verbose, "Print detailed Quick Share protocol logs")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
 	}
@@ -70,7 +69,6 @@ func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 			files:      files,
 			useQR:      *useQR,
 			timeout:    effTimeout,
-			verbose:    *verbose,
 		})
 	}
 
@@ -86,7 +84,6 @@ func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 		textIsURL:  isURL,
 		useQR:      *useQR,
 		timeout:    effTimeout,
-		verbose:    *verbose,
 	})
 }
 
@@ -99,7 +96,6 @@ type sendConfig struct {
 	textIsURL  bool
 	useQR      bool
 	timeout    time.Duration
-	verbose    bool
 }
 
 func executeSend(ctx context.Context, cfg sendConfig) error {
@@ -155,13 +151,6 @@ func sendToPeer(ctx context.Context, endpointID string, cfg sendConfig, peer dis
 	}
 	defer conn.Close()
 
-	var onDebug func(string)
-	if cfg.verbose {
-		onDebug = func(msg string) {
-			fmt.Printf("  [proto] %s\n", msg)
-		}
-	}
-
 	var progressPrinted bool
 	err = session.SendOutbound(ctx, conn, session.OutboundRequest{
 		LocalEndpointID: endpointID,
@@ -181,7 +170,6 @@ func sendToPeer(ctx context.Context, endpointID string, cfg sendConfig, peer dis
 			progressPrinted = true
 			printProgress(p)
 		},
-		OnDebug: onDebug,
 	})
 	if progressPrinted {
 		fmt.Println()
@@ -248,7 +236,7 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 		return discovery.Peer{}, err
 	}
 	if len(peers) == 0 {
-		return discovery.Peer{}, errors.New("no Quick Share devices found (ensure target is set to Everyone with Bluetooth & Wi-Fi on, or use --qr)")
+		return discovery.Peer{}, errors.New("no Quick Share devices found (ensure target is set to Everyone and on the same Wi-Fi/LAN, or use --qr)")
 	}
 
 	fmt.Println("Found devices:")
