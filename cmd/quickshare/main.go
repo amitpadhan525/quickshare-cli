@@ -13,7 +13,7 @@ import (
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 )
 
-var version = "0.1.9"
+var version = "0.1.10"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
