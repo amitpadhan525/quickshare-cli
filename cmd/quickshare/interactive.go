@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,26 +16,32 @@ import (
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
+	"github.com/amitpadhan525/quickshare-cli/internal/tui"
 )
 
 func runInteractive(ctx context.Context, appCfg *config.Config, cfgPath string) error {
 	for {
-		fmt.Println("Quick Share CLI")
-		fmt.Println("  1. Send")
-		fmt.Println("  2. Receive")
-		fmt.Println("  3. Settings")
-		fmt.Println("  0. Exit")
-
-		choice, err := promptLine(ctx, "Select option: ")
+		choice, err := tui.SelectMenu(ctx,
+			"Quick Share CLI",
+			fmt.Sprintf("Device: %s (%s) | Save folder: %s", appCfg.DeviceName, appCfg.DeviceType, appCfg.DownloadDir),
+			[]tui.MenuOption{
+				{Key: "1", Label: "Send", Desc: "Pick files in terminal file manager, then select device", Value: "send"},
+				{Key: "2", Label: "Receive", Desc: "Accept incoming files into " + appCfg.DownloadDir, Value: "receive"},
+				{Key: "3", Label: "Settings", Desc: "Change download folder, device name, port, auto-accept", Value: "settings"},
+				{Key: "0", Label: "Exit", Value: "exit"},
+			},
+			func(p string) (string, error) { return promptLine(ctx, p) },
+		)
 		if err != nil {
 			if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 				return nil
 			}
-			return err
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			continue
 		}
 
-		switch strings.TrimSpace(choice) {
-		case "1":
+		switch choice {
+		case "send":
 			done, err := interactiveSendFlow(ctx, *appCfg)
 			if err != nil {
 				if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
@@ -47,7 +52,7 @@ func runInteractive(ctx context.Context, appCfg *config.Config, cfgPath string) 
 			if done {
 				return nil
 			}
-		case "2":
+		case "receive":
 			done, err := interactiveReceiveFlow(ctx, *appCfg)
 			if err != nil {
 				if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
@@ -58,43 +63,52 @@ func runInteractive(ctx context.Context, appCfg *config.Config, cfgPath string) 
 			if done {
 				return nil
 			}
-		case "3":
+		case "settings":
 			if err := interactiveSettingsFlow(ctx, appCfg, cfgPath); err != nil {
 				if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 					return nil
 				}
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			}
-		case "0", "q", "exit":
+		case "exit":
 			return nil
-		default:
-			fmt.Println("Invalid option. Choose 1, 2, 3, or 0.")
 		}
-		fmt.Println()
 	}
 }
 
 func interactiveSendFlow(ctx context.Context, appCfg config.Config) (bool, error) {
 	for {
+		// Step 1: File / payload selection FIRST (interactive file manager on TTY).
+		cfg, backToMain, exitNow, err := chooseSendPayload(ctx, appCfg)
+		if err != nil {
+			return false, err
+		}
+		if exitNow {
+			return true, nil
+		}
+		if backToMain {
+			return false, nil
+		}
+
+		// Step 2: Device selection SECOND.
 		endpointID, err := protocol.GenerateEndpointID()
 		if err != nil {
 			return false, err
 		}
-
-		peer, qrMode, exitNow, err := pickSendTarget(ctx, endpointID, time.Duration(appCfg.ScanTimeoutSeconds)*time.Second)
-		if err != nil || exitNow {
-			return exitNow, err
+		peer, qrMode, backToFiles, exitNow, err := pickSendTarget(ctx, endpointID, time.Duration(appCfg.ScanTimeoutSeconds)*time.Second)
+		if err != nil {
+			return false, err
 		}
-
-		cfg, backToScan, exitNow, err := promptSendPayload(ctx, appCfg, qrMode)
-		if err != nil || exitNow {
-			return exitNow, err
+		if exitNow {
+			return true, nil
 		}
-		if backToScan {
+		if backToFiles {
 			continue
 		}
 
 		if qrMode {
+			cfg.useQR = true
+			cfg.timeout = time.Duration(appCfg.QRTimeoutSeconds) * time.Second
 			if err := executeSend(ctx, cfg); err != nil {
 				fmt.Fprintf(os.Stderr, "Transfer failed: %v\n", err)
 			}
@@ -105,17 +119,23 @@ func interactiveSendFlow(ctx context.Context, appCfg config.Config) (bool, error
 			}
 		}
 
-		fmt.Println("\n  1. Send another")
-		fmt.Println("  2. Main menu")
-		fmt.Println("  0. Exit")
-		next, err := promptLine(ctx, "Select option: ")
+		next, err := tui.SelectMenu(ctx,
+			"Send Finished",
+			"Choose what to do next",
+			[]tui.MenuOption{
+				{Key: "1", Label: "Send another", Value: "again"},
+				{Key: "2", Label: "Main menu", Value: "main"},
+				{Key: "0", Label: "Exit", Value: "exit"},
+			},
+			func(p string) (string, error) { return promptLine(ctx, p) },
+		)
 		if err != nil {
 			return false, err
 		}
-		switch strings.TrimSpace(next) {
-		case "1":
+		switch next {
+		case "again":
 			continue
-		case "2":
+		case "main":
 			return false, nil
 		default:
 			return true, nil
@@ -123,32 +143,141 @@ func interactiveSendFlow(ctx context.Context, appCfg config.Config) (bool, error
 	}
 }
 
-func pickSendTarget(ctx context.Context, endpointID string, scanDur time.Duration) (peer discovery.Peer, qrMode bool, exitNow bool, err error) {
+func chooseSendPayload(ctx context.Context, appCfg config.Config) (cfg sendConfig, backToMain bool, exitNow bool, err error) {
+	if !tui.IsTTY() {
+		return promptSendPayload(ctx, appCfg)
+	}
+
+	startDir, wdErr := os.Getwd()
+	if wdErr != nil || startDir == "" {
+		startDir = appCfg.DownloadDir
+	}
+
+	for {
+		res, fmErr := tui.PickFiles(ctx, startDir)
+		if fmErr != nil {
+			return sendConfig{}, false, false, fmErr
+		}
+		switch res.Action {
+		case "exit":
+			return sendConfig{}, false, true, nil
+		case "back":
+			return sendConfig{}, true, false, nil
+		case "files":
+			files, cErr := collectFiles(res.Files)
+			if cErr != nil {
+				fmt.Fprintf(os.Stderr, "Error collecting files: %v\n", cErr)
+				continue
+			}
+			if len(files) == 0 {
+				fmt.Println("No regular files found in selection.")
+				continue
+			}
+			fmt.Printf("Selected %d file(s):\n", len(files))
+			for _, f := range files {
+				fmt.Printf("  - %s\n", f)
+			}
+			return sendConfig{
+				localName:  appCfg.DeviceName,
+				devTypeStr: appCfg.DeviceType,
+				files:      files,
+			}, false, false, nil
+		case "text":
+			txt, pErr := promptLine(ctx, "Enter text to send (b=back, 0=exit): ")
+			if pErr != nil {
+				return sendConfig{}, false, false, pErr
+			}
+			if txt == "0" {
+				return sendConfig{}, false, true, nil
+			}
+			if strings.EqualFold(txt, "b") || txt == "" {
+				continue
+			}
+			return sendConfig{
+				localName:  appCfg.DeviceName,
+				devTypeStr: appCfg.DeviceType,
+				text:       txt,
+			}, false, false, nil
+		case "url":
+			u, pErr := promptLine(ctx, "Enter URL to send (b=back, 0=exit): ")
+			if pErr != nil {
+				return sendConfig{}, false, false, pErr
+			}
+			if u == "0" {
+				return sendConfig{}, false, true, nil
+			}
+			if strings.EqualFold(u, "b") || u == "" {
+				continue
+			}
+			return sendConfig{
+				localName:  appCfg.DeviceName,
+				devTypeStr: appCfg.DeviceType,
+				text:       u,
+				textIsURL:  true,
+			}, false, false, nil
+		case "path":
+			cfg, back, exit, pErr := promptSendPayload(ctx, appCfg)
+			if pErr != nil || exit {
+				return cfg, false, exit, pErr
+			}
+			if back {
+				continue
+			}
+			return cfg, false, false, nil
+		}
+	}
+}
+
+func pickSendTarget(ctx context.Context, endpointID string, scanDur time.Duration) (peer discovery.Peer, qrMode bool, back bool, exitNow bool, err error) {
 	if scanDur <= 0 {
 		scanDur = 5 * time.Second
 	}
+
+	if tui.IsTTY() {
+		for {
+			res, pErr := tui.PickDevice(ctx, endpointID, scanDur)
+			if pErr != nil {
+				return discovery.Peer{}, false, false, false, pErr
+			}
+			switch res.Action {
+			case "rescan":
+				continue
+			case "qr":
+				return discovery.Peer{}, true, false, false, nil
+			case "back":
+				return discovery.Peer{}, false, true, false, nil
+			case "exit":
+				return discovery.Peer{}, false, false, true, nil
+			case "selected":
+				return res.Peer, false, false, false, nil
+			}
+		}
+	}
+
 	for {
 		fmt.Printf("\nScanning for nearby Quick Share devices (%s)...\n", scanDur)
 		scanCtx, cancel := context.WithTimeout(ctx, scanDur)
 		peers, scanErr := discovery.Discover(scanCtx, endpointID)
 		cancel()
 		if scanErr != nil && ctx.Err() == nil {
-			return discovery.Peer{}, false, false, scanErr
+			return discovery.Peer{}, false, false, false, scanErr
 		}
 
 		p, qr, action, sErr := selectDeviceFromList(ctx, peers)
 		if sErr != nil {
-			return discovery.Peer{}, false, false, sErr
+			return discovery.Peer{}, false, false, false, sErr
 		}
 		switch action {
 		case "rescan":
 			continue
 		case "qr":
-			return discovery.Peer{}, true, false, nil
+			return discovery.Peer{}, true, false, false, nil
+		case "back":
+			return discovery.Peer{}, false, true, false, nil
 		case "exit":
-			return discovery.Peer{}, false, true, nil
+			return discovery.Peer{}, false, false, true, nil
 		case "selected":
-			return p, qr, false, nil
+			return p, qr, false, false, nil
 		}
 	}
 }
@@ -157,9 +286,7 @@ func selectDeviceFromList(ctx context.Context, peers []discovery.Peer) (peer dis
 	for {
 		if len(peers) == 0 {
 			fmt.Println("No Quick Share devices found on the local network.")
-			fmt.Println("  [r] Scan again")
-			fmt.Println("  [q] Pair with QR code (for Android)")
-			fmt.Println("  [0] Exit")
+			fmt.Println("  [r] Scan again  [q] QR code  [b] Back  [0] Exit")
 			ans, pErr := promptLine(ctx, "Select option: ")
 			if pErr != nil {
 				return discovery.Peer{}, false, "", pErr
@@ -169,10 +296,12 @@ func selectDeviceFromList(ctx context.Context, peers []discovery.Peer) (peer dis
 				return discovery.Peer{}, false, "rescan", nil
 			case "q":
 				return discovery.Peer{}, true, "qr", nil
+			case "b":
+				return discovery.Peer{}, false, "back", nil
 			case "0":
 				return discovery.Peer{}, false, "exit", nil
 			default:
-				fmt.Println("Invalid option. Enter r, q, or 0.")
+				fmt.Println("Invalid option. Enter r, q, b, or 0.")
 				continue
 			}
 		}
@@ -185,9 +314,9 @@ func selectDeviceFromList(ctx context.Context, peers []discovery.Peer) (peer dis
 			}
 			fmt.Printf("  [%d] %-24s (%s, ID: %s, %v)\n", i+1, name, p.DeviceType, p.EndpointID, p.Addrs())
 		}
-		fmt.Println("  [r] Rescan  [q] QR code  [0] Exit")
+		fmt.Println("  [r] Rescan  [q] QR code  [b] Back  [0] Exit")
 
-		sel, pErr := promptLine(ctx, fmt.Sprintf("Select device [1-%d, r/q/0]: ", len(peers)))
+		sel, pErr := promptLine(ctx, fmt.Sprintf("Select device [1-%d, r/q/b/0]: ", len(peers)))
 		if pErr != nil {
 			return discovery.Peer{}, false, "", pErr
 		}
@@ -195,6 +324,8 @@ func selectDeviceFromList(ctx context.Context, peers []discovery.Peer) (peer dis
 		switch strings.ToLower(sel) {
 		case "0":
 			return discovery.Peer{}, false, "exit", nil
+		case "b":
+			return discovery.Peer{}, false, "back", nil
 		case "r":
 			return discovery.Peer{}, false, "rescan", nil
 		case "q":
@@ -202,14 +333,14 @@ func selectDeviceFromList(ctx context.Context, peers []discovery.Peer) (peer dis
 		}
 		idx, aErr := strconv.Atoi(sel)
 		if aErr != nil || idx < 1 || idx > len(peers) {
-			fmt.Printf("Invalid device %q. Enter 1-%d, r, q, or 0.\n", sel, len(peers))
+			fmt.Printf("Invalid device %q. Enter 1-%d, r, q, b, or 0.\n", sel, len(peers))
 			continue
 		}
 		return peers[idx-1], false, "selected", nil
 	}
 }
 
-func promptSendPayload(ctx context.Context, appCfg config.Config, qrMode bool) (cfg sendConfig, backToScan bool, exitNow bool, err error) {
+func promptSendPayload(ctx context.Context, appCfg config.Config) (cfg sendConfig, back bool, exitNow bool, err error) {
 	for {
 		rawInput, pErr := promptLine(ctx, "Enter file/folder path(s) to send (or text:<msg> / url:<url>, b=back, 0=exit): ")
 		if pErr != nil {
@@ -227,15 +358,10 @@ func promptSendPayload(ctx context.Context, appCfg config.Config, qrMode bool) (
 			continue
 		}
 
-		timeout := time.Duration(appCfg.ScanTimeoutSeconds) * time.Second
-		if qrMode {
-			timeout = time.Duration(appCfg.QRTimeoutSeconds) * time.Second
-		}
 		cfg = sendConfig{
 			localName:  appCfg.DeviceName,
 			devTypeStr: appCfg.DeviceType,
-			useQR:      qrMode,
-			timeout:    timeout,
+			timeout:    time.Duration(appCfg.ScanTimeoutSeconds) * time.Second,
 		}
 		switch {
 		case strings.HasPrefix(rawInput, "text:"):
@@ -274,17 +400,23 @@ func interactiveReceiveFlow(ctx context.Context, appCfg config.Config) (bool, er
 		if err := runReceive(ctx, []string{"--once"}, appCfg); err != nil {
 			return false, err
 		}
-		fmt.Println("\n  1. Receive another")
-		fmt.Println("  2. Main menu")
-		fmt.Println("  0. Exit")
-		next, err := promptLine(ctx, "Select option: ")
+		next, err := tui.SelectMenu(ctx,
+			"Receive Finished",
+			"Choose what to do next",
+			[]tui.MenuOption{
+				{Key: "1", Label: "Receive another", Value: "again"},
+				{Key: "2", Label: "Main menu", Value: "main"},
+				{Key: "0", Label: "Exit", Value: "exit"},
+			},
+			func(p string) (string, error) { return promptLine(ctx, p) },
+		)
 		if err != nil {
 			return false, err
 		}
-		switch strings.TrimSpace(next) {
-		case "1":
+		switch next {
+		case "again":
 			continue
-		case "2":
+		case "main":
 			return false, nil
 		default:
 			return true, nil
@@ -294,44 +426,37 @@ func interactiveReceiveFlow(ctx context.Context, appCfg config.Config) (bool, er
 
 func interactiveSettingsFlow(ctx context.Context, appCfg *config.Config, cfgPath string) error {
 	for {
-		fmt.Printf("\nSettings (%s)\n", cfgPath)
-		fmt.Printf("  1. download_dir         = %s\n", appCfg.DownloadDir)
-		fmt.Printf("  2. device_name          = %s\n", appCfg.DeviceName)
-		fmt.Printf("  3. device_type          = %s\n", appCfg.DeviceType)
-		fmt.Printf("  4. port                 = %d\n", appCfg.Port)
-		fmt.Printf("  5. auto_accept          = %v\n", appCfg.AutoAccept)
-		fmt.Printf("  6. scan_timeout_seconds = %d\n", appCfg.ScanTimeoutSeconds)
-		fmt.Printf("  7. save_received_text   = %v\n", appCfg.SaveReceivedText)
-		fmt.Printf("  8. verbose              = %v\n", appCfg.Verbose)
-		fmt.Println("  0. Back to main menu")
-
-		sel, err := promptLine(ctx, "Select setting to edit [1-8, 0=back]: ")
+		sel, err := tui.SelectMenu(ctx,
+			"Quick Share Settings",
+			"Config file: "+cfgPath,
+			[]tui.MenuOption{
+				{Key: "1", Label: fmt.Sprintf("download_dir         = %s", appCfg.DownloadDir), Value: "download_dir"},
+				{Key: "2", Label: fmt.Sprintf("device_name          = %s", appCfg.DeviceName), Value: "device_name"},
+				{Key: "3", Label: fmt.Sprintf("device_type          = %s", appCfg.DeviceType), Value: "device_type"},
+				{Key: "4", Label: fmt.Sprintf("port                 = %d", appCfg.Port), Value: "port"},
+				{Key: "5", Label: fmt.Sprintf("auto_accept          = %v", appCfg.AutoAccept), Value: "auto_accept"},
+				{Key: "6", Label: fmt.Sprintf("scan_timeout_seconds = %d", appCfg.ScanTimeoutSeconds), Value: "scan_timeout_seconds"},
+				{Key: "7", Label: fmt.Sprintf("save_received_text   = %v", appCfg.SaveReceivedText), Value: "save_received_text"},
+				{Key: "8", Label: fmt.Sprintf("verbose              = %v", appCfg.Verbose), Value: "verbose"},
+				{Key: "0", Label: "Back to main menu", Value: "back"},
+			},
+			func(p string) (string, error) { return promptLine(ctx, p) },
+		)
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return nil
+			}
 			return err
 		}
-		keys := map[string]string{
-			"1": "download_dir",
-			"2": "device_name",
-			"3": "device_type",
-			"4": "port",
-			"5": "auto_accept",
-			"6": "scan_timeout_seconds",
-			"7": "save_received_text",
-			"8": "verbose",
-		}
-		if strings.TrimSpace(sel) == "0" {
+		if sel == "back" || sel == "" {
 			return nil
 		}
-		key, ok := keys[strings.TrimSpace(sel)]
-		if !ok {
-			fmt.Println("Invalid selection.")
-			continue
-		}
-		val, err := promptLine(ctx, fmt.Sprintf("New value for %s: ", key))
+
+		val, err := promptLine(ctx, fmt.Sprintf("New value for %s: ", sel))
 		if err != nil {
 			return err
 		}
-		if err := appCfg.Set(key, val); err != nil {
+		if err := appCfg.Set(sel, val); err != nil {
 			fmt.Fprintf(os.Stderr, "Invalid value: %v\n", err)
 			continue
 		}
@@ -341,7 +466,7 @@ func interactiveSettingsFlow(ctx context.Context, appCfg *config.Config, cfgPath
 				continue
 			}
 		}
-		fmt.Printf("Saved %s.\n", key)
+		fmt.Printf("Saved %s.\n", sel)
 	}
 }
 
@@ -402,18 +527,5 @@ func normalizeInputPath(p string) string {
 			}
 		}
 	}
-	return expandHome(p)
-}
-
-func expandHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
-		home, err := os.UserHomeDir()
-		if err == nil && home != "" {
-			if p == "~" {
-				return home
-			}
-			return filepath.Join(home, p[2:])
-		}
-	}
-	return p
+	return config.ExpandHome(p)
 }

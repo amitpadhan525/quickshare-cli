@@ -18,6 +18,7 @@ import (
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/sharing"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 	"github.com/amitpadhan525/quickshare-cli/internal/session"
+	"github.com/amitpadhan525/quickshare-cli/internal/tui"
 )
 
 func runReceive(ctx context.Context, args []string, appCfg config.Config) error {
@@ -128,7 +129,18 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 						fmt.Println("  Auto-accepting transfer...")
 						return true, nil
 					}
-					return promptYesNo(consentCtx, "Accept transfer? [y/N]: ")
+					summary := []string{
+						fmt.Sprintf("From: %s (%s)", offer.Remote.Name, offer.Remote.DeviceType),
+						fmt.Sprintf("PIN: %s", offer.PinCode),
+					}
+					if offer.IsText {
+						summary = append(summary, fmt.Sprintf("%s: %s", offer.TextType, offer.TextTitle))
+					} else {
+						summary = append(summary, fmt.Sprintf("%d file(s)", len(offer.Files)))
+					}
+					return tui.ConfirmTransfer(consentCtx, summary, func(p string) (string, error) {
+						return promptLine(consentCtx, p)
+					})
 				},
 				OnProgress: func(p session.TransferProgress) {
 					progressPrinted = true
