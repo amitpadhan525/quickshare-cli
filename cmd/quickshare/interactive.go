@@ -109,11 +109,13 @@ func interactiveSendFlow(ctx context.Context, appCfg config.Config) (bool, error
 
 		if qrMode {
 			cfg.useQR = true
+			cfg.verbose = appCfg.Verbose
 			cfg.timeout = time.Duration(appCfg.QRTimeoutSeconds) * time.Second
 			if err := executeSend(ctx, cfg); err != nil {
 				fmt.Fprintf(os.Stderr, "Transfer failed: %v\n", err)
 			}
 		} else {
+			cfg.verbose = appCfg.Verbose
 			fmt.Printf("Connecting to %q (%s, ID: %s)...\n", peer.Name, peer.DeviceType, peer.EndpointID)
 			if err := sendToPeer(ctx, endpointID, cfg, peer, nil); err != nil {
 				fmt.Fprintf(os.Stderr, "Transfer failed: %v\n", err)

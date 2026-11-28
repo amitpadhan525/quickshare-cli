@@ -13,7 +13,7 @@ import (
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 )
 
-var version = "0.1.7"
+var version = "0.1.8"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -133,6 +133,7 @@ COMMANDS
         --url <url>       Send a URL instead of files
         --qr              Show a Quick Share QR code in terminal for Android pairing
         --timeout <dur>   Discovery timeout (default: 5s, or 2m with --qr)
+        --verbose         Print detailed protocol logs
 
   discover (scan, ls)
       Scan the local network for visible Quick Share devices.

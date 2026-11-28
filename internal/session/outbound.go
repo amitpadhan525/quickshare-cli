@@ -30,15 +30,17 @@ type OutboundRequest struct {
 	OnPinReady      func(pinCode string)
 	OnAccepted      func()
 	OnProgress      func(progress TransferProgress)
+	OnDebug         func(msg string)
 }
 
 type outgoingFile struct {
-	path      string
-	name      string
-	size      int64
-	mimeType  string
-	fileType  sharing.FileMetadata_Type
-	payloadID int64
+	path         string
+	name         string
+	size         int64
+	mimeType     string
+	fileType     sharing.FileMetadata_Type
+	payloadID    int64
+	attachmentID int64
 }
 
 // SendOutbound executes a Quick Share client/sender session over conn.
@@ -69,12 +71,13 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 			name := SanitizeFilename(filepath.Base(p))
 			mimeType := DetectMimeType(p)
 			outFiles = append(outFiles, outgoingFile{
-				path:      p,
-				name:      name,
-				size:      st.Size(),
-				mimeType:  mimeType,
-				fileType:  DetectFileType(p, mimeType),
-				payloadID: randomInt64(),
+				path:         p,
+				name:         name,
+				size:         st.Size(),
+				mimeType:     mimeType,
+				fileType:     DetectFileType(p, mimeType),
+				payloadID:    randomInt64(),
+				attachmentID: randomInt64(),
 			})
 			totalBytes += st.Size()
 		}
@@ -93,18 +96,35 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	ver := connections.OfflineFrame_V1
 	ft := connections.V1Frame_CONNECTION_REQUEST
 	wifiLan := connections.ConnectionRequestFrame_WIFI_LAN
+	connMode := connections.ConnectionRequestFrame_LEGACY
+	kaInterval := int32(keepAliveInterval / time.Millisecond)
+	kaTimeout := int32(30000)
+	supports5G := true
+	apFreq := int32(-1)
+	medMeta := &connections.MediumMetadata{
+		Supports_5Ghz: &supports5G,
+		ApFrequency:   &apFreq,
+	}
+	if ip4 := localIPv4(conn); len(ip4) == 4 {
+		medMeta.IpAddress = ip4
+	}
 	connReq := &connections.OfflineFrame{
 		Version: &ver,
 		V1: &connections.V1Frame{
 			Type: &ft,
 			ConnectionRequest: &connections.ConnectionRequestFrame{
-				EndpointId:   &req.LocalEndpointID,
-				EndpointName: &req.LocalName,
-				EndpointInfo: epInfoBytes,
-				Mediums:      []connections.ConnectionRequestFrame_Medium{wifiLan},
+				EndpointId:             &req.LocalEndpointID,
+				EndpointName:           &req.LocalName,
+				EndpointInfo:           epInfoBytes,
+				Mediums:                []connections.ConnectionRequestFrame_Medium{wifiLan},
+				MediumMetadata:         medMeta,
+				KeepAliveIntervalMillis: &kaInterval,
+				KeepAliveTimeoutMillis:  &kaTimeout,
+				ConnectionMode:         &connMode,
 			},
 		},
 	}
+	debugLog(req.OnDebug, "sending ConnectionRequest (ID=%s, name=%q)", req.LocalEndpointID, req.LocalName)
 	if err := wc.writeOfflineFrame(connReq); err != nil {
 		return fmt.Errorf("send ConnectionRequest: %w", err)
 	}
@@ -139,16 +159,14 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	if err := wc.writeOfflineFrame(newConnectionResponseAcceptFrame()); err != nil {
 		return fmt.Errorf("send ConnectionResponse: %w", err)
 	}
-	peerResp, err := wc.readOfflineFrame()
+	peerResp, err := readConnectionResponse(wc, req.OnDebug)
 	if err != nil {
 		return fmt.Errorf("read ConnectionResponse: %w", err)
-	}
-	if peerResp.GetV1().GetType() != connections.V1Frame_CONNECTION_RESPONSE {
-		return fmt.Errorf("expected CONNECTION_RESPONSE, got %v", peerResp.GetV1().GetType())
 	}
 	if peerResp.GetV1().GetConnectionResponse().GetResponse() != connections.ConnectionResponseFrame_ACCEPT {
 		return fmt.Errorf("connection rejected by peer: %v", peerResp.GetV1().GetConnectionResponse().GetResponse())
 	}
+	debugLog(req.OnDebug, "handshake encrypted (PIN=%s, peerOS=%v)", ukeySess.PinCode, peerResp.GetV1().GetConnectionResponse().GetOsInfo().GetType())
 
 	wc.enableEncryption(ukeySess)
 	wc.startKeepAliveLoop()
@@ -237,6 +255,7 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	sType := sharing.V1Frame_INTRODUCTION
 	intro := &sharing.IntroductionFrame{}
 	textPayloadID := randomInt64()
+	textAttachmentID := randomInt64()
 
 	if isText {
 		tt := sharing.TextMetadata_TEXT
@@ -252,6 +271,7 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 				TextTitle: &title,
 				Size:      &sz,
 				PayloadId: &textPayloadID,
+				Id:        &textAttachmentID,
 			},
 		}
 	} else {
@@ -263,6 +283,7 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 				PayloadId: &f.payloadID,
 				Size:      &f.size,
 				MimeType:  &f.mimeType,
+				Id:        &f.attachmentID,
 			})
 		}
 	}
@@ -274,8 +295,13 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 			Introduction: intro,
 		},
 	}
+	debugLog(req.OnDebug, "sending Introduction (%d files, text=%v)", len(outFiles), isText)
 	if err := wc.sendSharingFrame(introFrame); err != nil {
 		return fmt.Errorf("send Introduction: %w", err)
+	}
+	// Real Android/Samsung/Windows senders follow Introduction with mutual Response(ACCEPT).
+	if err := wc.sendSharingFrame(newSharingResponseFrame(sharing.ConnectionResponseFrame_ACCEPT)); err != nil {
+		return fmt.Errorf("send mutual Response(ACCEPT): %w", err)
 	}
 
 	// 7. Wait for recipient consent

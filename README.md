@@ -16,7 +16,7 @@ Cross-platform **Quick Share** CLI written in Go for **Linux** and **Windows 11*
 ## Requirements & Scope
 
 - Both devices must be on the **same Wi-Fi / local network** (mDNS UDP port `5353` and dynamic TCP port reachable across your local firewall).
-- When receiving on Android or Windows 11, set Quick Share visibility to **Everyone** (or **Everyone for 10 minutes**), or use `quickshare send --qr` when sending to Android.
+- When receiving on Android / Samsung Galaxy or Windows 11, set Quick Share visibility to **Everyone** (or **Everyone for 10 minutes**), keep **Bluetooth + Wi-Fi** on on Linux for Samsung/Android BLE wake-up (`0xFE2C` / `0xFEF3`), or use `quickshare send --qr` when sending to Android.
 - Apple AirDrop (iOS / iPadOS / macOS AirDrop) uses a different proprietary protocol and is not targeted.
 
 ## Installation
