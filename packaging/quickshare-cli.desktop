@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Quick Share CLI
+GenericName=Local File Transfer
+Comment=Cross-platform Quick Share CLI compatible with Android, Windows 11, and Linux
+Exec=quickshare
+Icon=quickshare-cli
+Terminal=true
+Categories=Network;FileTransfer;
+Keywords=quickshare;nearby;share;transfer;android;

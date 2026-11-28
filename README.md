@@ -21,6 +21,31 @@ Cross-platform **Quick Share** CLI written in Go for **Linux** and **Windows 11*
 
 ## Installation
 
+### Arch Linux (AUR)
+
+```bash
+yay -S quickshare-cli
+```
+
+### Debian / Ubuntu (`.deb`)
+
+Download the `.deb` from [GitHub Releases](https://github.com/amitpadhan525/quickshare-cli/releases) and install:
+
+```bash
+sudo apt install ./quickshare-cli_*_amd64.deb
+```
+
+### Linux AppImage
+
+Download the `.AppImage` from [GitHub Releases](https://github.com/amitpadhan525/quickshare-cli/releases):
+
+```bash
+chmod +x quickshare-cli-*-x86_64.AppImage
+./quickshare-cli-*-x86_64.AppImage
+```
+
+### Build from source
+
 ```bash
 git clone https://github.com/amitpadhan525/quickshare-cli.git
 cd quickshare-cli
