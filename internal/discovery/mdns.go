@@ -20,22 +20,23 @@ import (
 
 // Peer represents a discovered Quick Share endpoint on the local network or BLE.
 type Peer struct {
-	EndpointID  string
-	Name        string
-	DeviceType  protocol.DeviceType
-	Visible     bool
-	QRCodeData  []byte
-	IPs         []net.IP
-	Port        int
-	HostName    string
-	BTAddr      [6]byte
-	HasBTAddr   bool
-	BLEAddr     [6]byte
-	BLEAddrType string
-	HasBLEAddr  bool
-	BLEPSM      uint16
-	ViaWiFi     bool
-	ViaBLE      bool
+	EndpointID     string
+	Name           string
+	DeviceType     protocol.DeviceType
+	Visible        bool
+	QRCodeData     []byte
+	IPs            []net.IP
+	Port           int
+	HostName       string
+	BTAddr         [6]byte
+	HasBTAddr      bool
+	BTAddrExplicit bool
+	BLEAddr        [6]byte
+	BLEAddrType    string
+	HasBLEAddr     bool
+	BLEPSM         uint16
+	ViaWiFi        bool
+	ViaBLE         bool
 }
 
 // TransportLabel returns a human-readable transport badge for the discovered peer.
@@ -79,6 +80,7 @@ func (p Peer) Merge(other Peer) Peer {
 		other.BTAddr = p.BTAddr
 		other.HasBTAddr = true
 	}
+	other.BTAddrExplicit = other.BTAddrExplicit || p.BTAddrExplicit
 	if !other.HasBLEAddr && p.HasBLEAddr {
 		other.BLEAddr = p.BLEAddr
 		other.BLEAddrType = p.BLEAddrType
@@ -292,18 +294,19 @@ func BrowseAll(ctx context.Context, selfEndpointID string, includeBLE bool, onPe
 					name = "Quick Share (" + sp.EndpointID + ")"
 				}
 				onPeer(Peer{
-					EndpointID:  sp.EndpointID,
-					Name:        name,
-					DeviceType:  devType,
-					Visible:     visible,
-					QRCodeData:  qrData,
-					BTAddr:      sp.BTAddr,
-					HasBTAddr:   sp.HasBTAddr,
-					BLEAddr:     sp.BLEAddr,
-					BLEAddrType: sp.BLEAddrType,
-					HasBLEAddr:  sp.HasBLEAddr,
-					BLEPSM:      sp.BLEPSM,
-					ViaBLE:      true,
+					EndpointID:     sp.EndpointID,
+					Name:           name,
+					DeviceType:     devType,
+					Visible:        visible,
+					QRCodeData:     qrData,
+					BTAddr:         sp.BTAddr,
+					HasBTAddr:      sp.HasBTAddr,
+					BTAddrExplicit: sp.BTAddrExplicit,
+					BLEAddr:        sp.BLEAddr,
+					BLEAddrType:    sp.BLEAddrType,
+					HasBLEAddr:     sp.HasBLEAddr,
+					BLEPSM:         sp.BLEPSM,
+					ViaBLE:         true,
 				})
 			})
 		}()

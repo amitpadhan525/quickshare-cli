@@ -11,15 +11,16 @@ import (
 
 // ScannedPeer describes a Quick Share endpoint discovered via BLE 0xFEF3.
 type ScannedPeer struct {
-	EndpointID   string
-	EndpointInfo *protocol.EndpointInfo
-	BTAddr       [6]byte
-	HasBTAddr    bool
-	BLEAddr      [6]byte
-	BLEAddrType  string
-	HasBLEAddr   bool
-	BLEPSM       uint16
-	BLEPath      string
+	EndpointID     string
+	EndpointInfo   *protocol.EndpointInfo
+	BTAddr         [6]byte
+	HasBTAddr      bool
+	BTAddrExplicit bool
+	BLEAddr        [6]byte
+	BLEAddrType    string
+	HasBLEAddr     bool
+	BLEPSM         uint16
+	BLEPath        string
 }
 
 // StartFastInit is only implemented via BlueZ D-Bus on Linux.

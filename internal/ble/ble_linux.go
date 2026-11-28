@@ -34,18 +34,29 @@ const (
 
 // ScannedPeer describes a Quick Share endpoint discovered via BLE 0xFEF3.
 type ScannedPeer struct {
-	EndpointID   string
-	EndpointInfo *protocol.EndpointInfo
-	BTAddr       [6]byte
-	HasBTAddr    bool
-	BLEAddr      [6]byte
-	BLEAddrType  string
-	HasBLEAddr   bool
-	BLEPSM       uint16
-	BLEPath      string
+	EndpointID     string
+	EndpointInfo   *protocol.EndpointInfo
+	BTAddr         [6]byte
+	HasBTAddr      bool
+	BTAddrExplicit bool
+	BLEAddr        [6]byte
+	BLEAddrType    string
+	HasBLEAddr     bool
+	BLEPSM         uint16
+	BLEPath        string
 }
 
-var advSeq atomic.Uint64
+type slot0CacheEntry struct {
+	slot0   []byte
+	pubMAC  [6]byte
+	expires time.Time
+}
+
+var (
+	advSeq     atomic.Uint64
+	slot0Mu    sync.Mutex
+	slot0Cache = make(map[string]slot0CacheEntry)
+)
 
 // StartFastInit broadcasts the Google/Samsung 0xFE2C FastInit BLE packet via BlueZ
 // so nearby Samsung Galaxy and Android phones wake up Quick Share mDNS discovery.
@@ -329,14 +340,26 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 		return fmt.Errorf("start BLE discovery: %w", call.Err)
 	}
 	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		stopCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 		defer cancel()
 		_ = adapter.CallWithContext(stopCtx, bluezAdapterIface+".StopDiscovery", 0).Err
 	}()
 
 	var mu sync.Mutex
+	var gattWG sync.WaitGroup
 	gattBusy := make(map[dbus.ObjectPath]bool)
 	emittedHash := make(map[dbus.ObjectPath]string)
+	defer func() {
+		done := make(chan struct{})
+		go func() {
+			gattWG.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}()
 
 	handleServiceData := func(devPath dbus.ObjectPath, svcData map[string]dbus.Variant, addrStr, addrType string) {
 		rawVar, ok := svcData[QuickShareUUID]
@@ -364,15 +387,16 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 		if len(raw) >= 24 {
 			if parsed, err := ParseReceiverServiceData(raw); err == nil && parsed.EndpointID != selfEndpointID {
 				sp := ScannedPeer{
-					EndpointID:   parsed.EndpointID,
-					EndpointInfo: parsed.EndpointInfo,
-					BTAddr:       parsed.BTAddr,
-					HasBTAddr:    parsed.HasBTAddr,
-					BLEAddr:      bleMAC,
-					BLEAddrType:  addrType,
-					HasBLEAddr:   hasBLEMAC,
-					BLEPSM:       parsed.BLEPSM,
-					BLEPath:      string(devPath),
+					EndpointID:     parsed.EndpointID,
+					EndpointInfo:   parsed.EndpointInfo,
+					BTAddr:         parsed.BTAddr,
+					HasBTAddr:      parsed.HasBTAddr,
+					BTAddrExplicit: parsed.HasBTAddr,
+					BLEAddr:        bleMAC,
+					BLEAddrType:    addrType,
+					HasBLEAddr:     hasBLEMAC,
+					BLEPSM:         parsed.BLEPSM,
+					BLEPath:        string(devPath),
 				}
 				if !sp.HasBTAddr && addrType == "public" && hasBLEMAC {
 					sp.BTAddr = bleMAC
@@ -384,6 +408,41 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 		}
 
 		if hdrPSM, ok := ParseHeaderPSM(raw); ok {
+			cacheKey := string(devPath) + ":" + sigKey
+			slot0Mu.Lock()
+			cached, hit := slot0Cache[cacheKey]
+			if hit && time.Now().After(cached.expires) {
+				delete(slot0Cache, cacheKey)
+				hit = false
+			}
+			slot0Mu.Unlock()
+			if hit {
+				if parsed, err := ParseReceiverServiceData(cached.slot0); err == nil && parsed.EndpointID != selfEndpointID {
+					psm := parsed.BLEPSM
+					if psm == 0 {
+						psm = hdrPSM
+					}
+					sp := ScannedPeer{
+						EndpointID:     parsed.EndpointID,
+						EndpointInfo:   parsed.EndpointInfo,
+						BTAddr:         parsed.BTAddr,
+						HasBTAddr:      parsed.HasBTAddr,
+						BTAddrExplicit: parsed.HasBTAddr,
+						BLEAddr:        bleMAC,
+						BLEAddrType:    addrType,
+						HasBLEAddr:     hasBLEMAC,
+						BLEPSM:         psm,
+						BLEPath:        string(devPath),
+					}
+					if !sp.HasBTAddr && cached.pubMAC != ([6]byte{}) {
+						sp.BTAddr = cached.pubMAC
+						sp.HasBTAddr = true
+					}
+					onPeer(sp)
+					return
+				}
+			}
+
 			mu.Lock()
 			if gattBusy[devPath] {
 				mu.Unlock()
@@ -392,7 +451,9 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 			gattBusy[devPath] = true
 			mu.Unlock()
 
+			gattWG.Add(1)
 			go func() {
+				defer gattWG.Done()
 				defer func() {
 					mu.Lock()
 					delete(gattBusy, devPath)
@@ -402,6 +463,13 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 				if err != nil {
 					return
 				}
+				slot0Mu.Lock()
+				slot0Cache[cacheKey] = slot0CacheEntry{
+					slot0:   append([]byte(nil), slot0...),
+					pubMAC:  pubMAC,
+					expires: time.Now().Add(20 * time.Second),
+				}
+				slot0Mu.Unlock()
 				parsed, err := ParseReceiverServiceData(slot0)
 				if err != nil || parsed.EndpointID == selfEndpointID {
 					return
@@ -411,15 +479,16 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 					psm = hdrPSM
 				}
 				sp := ScannedPeer{
-					EndpointID:   parsed.EndpointID,
-					EndpointInfo: parsed.EndpointInfo,
-					BTAddr:       parsed.BTAddr,
-					HasBTAddr:    parsed.HasBTAddr,
-					BLEAddr:      bleMAC,
-					BLEAddrType:  addrType,
-					HasBLEAddr:   hasBLEMAC,
-					BLEPSM:       psm,
-					BLEPath:      string(devPath),
+					EndpointID:     parsed.EndpointID,
+					EndpointInfo:   parsed.EndpointInfo,
+					BTAddr:         parsed.BTAddr,
+					HasBTAddr:      parsed.HasBTAddr,
+					BTAddrExplicit: parsed.HasBTAddr,
+					BLEAddr:        bleMAC,
+					BLEAddrType:    addrType,
+					HasBLEAddr:     hasBLEMAC,
+					BLEPSM:         psm,
+					BLEPath:        string(devPath),
 				}
 				if !sp.HasBTAddr && pubMAC != ([6]byte{}) {
 					sp.BTAddr = pubMAC
@@ -493,15 +562,37 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 }
 
 func readSlot0OverGATT(parentCtx context.Context, conn *dbus.Conn, devPath dbus.ObjectPath) ([]byte, [6]byte, error) {
-	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, 3*time.Second)
 	defer cancel()
+
+	// Watch PropertiesChanged on devPath so ServicesResolved wakes us immediately instead of 150ms polling.
+	propConn, pErr := dbus.SystemBusPrivate()
+	var propCh chan *dbus.Signal
+	if pErr == nil {
+		if propConn.Auth(nil) == nil && propConn.Hello() == nil {
+			propCh = make(chan *dbus.Signal, 16)
+			propConn.Signal(propCh)
+			_ = propConn.AddMatchSignal(
+				dbus.WithMatchInterface(dbusPropsIface),
+				dbus.WithMatchMember("PropertiesChanged"),
+				dbus.WithMatchObjectPath(devPath),
+				dbus.WithMatchArg(0, bluezDeviceIface),
+			)
+		} else {
+			_ = propConn.Close()
+			propConn = nil
+		}
+	}
+	if propConn != nil {
+		defer propConn.Close()
+	}
 
 	dev := conn.Object(bluezService, devPath)
 	if call := dev.CallWithContext(ctx, bluezDeviceIface+".Connect", 0); call.Err != nil {
 		return nil, [6]byte{}, call.Err
 	}
 	defer func() {
-		dCtx, dCancel := context.WithTimeout(context.Background(), 1*time.Second)
+		dCtx, dCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 		defer dCancel()
 		_ = dev.CallWithContext(dCtx, bluezDeviceIface+".Disconnect", 0).Err
 	}()
@@ -517,20 +608,34 @@ func readSlot0OverGATT(parentCtx context.Context, conn *dbus.Conn, devPath dbus.
 		}
 	}
 
-	deadline := time.Now().Add(3500 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if ctx.Err() != nil {
-			return nil, pubMAC, ctx.Err()
-		}
-		if v, err := dev.GetProperty(bluezDeviceIface + ".ServicesResolved"); err == nil {
-			if resolved, _ := v.Value().(bool); resolved {
-				break
+	resolved := false
+	if v, err := dev.GetProperty(bluezDeviceIface + ".ServicesResolved"); err == nil {
+		resolved, _ = v.Value().(bool)
+	}
+	if !resolved {
+		tick := time.NewTicker(120 * time.Millisecond)
+		defer tick.Stop()
+		for !resolved {
+			select {
+			case <-ctx.Done():
+				return nil, pubMAC, ctx.Err()
+			case sig, ok := <-propCh:
+				if ok && sig != nil && len(sig.Body) >= 2 {
+					if changed, ok := sig.Body[1].(map[string]dbus.Variant); ok {
+						if v, ok := changed["ServicesResolved"]; ok {
+							if r, _ := v.Value().(bool); r {
+								resolved = true
+							}
+						}
+					}
+				}
+			case <-tick.C:
+				if v, err := dev.GetProperty(bluezDeviceIface + ".ServicesResolved"); err == nil {
+					if r, _ := v.Value().(bool); r {
+						resolved = true
+					}
+				}
 			}
-		}
-		select {
-		case <-ctx.Done():
-			return nil, pubMAC, ctx.Err()
-		case <-time.After(150 * time.Millisecond):
 		}
 	}
 

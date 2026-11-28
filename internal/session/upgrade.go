@@ -189,7 +189,7 @@ func (u *upgradeState) handleFrame(ctx context.Context, wc *wireConn, frame *con
 }
 
 func (u *upgradeState) acceptUpgradePath(ctx context.Context, wc *wireConn, info *connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo) error {
-	dialCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+	dialCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 
 	var newConn net.Conn
@@ -203,7 +203,7 @@ func (u *upgradeState) acceptUpgradePath(ctx context.Context, wc *wireConn, info
 		}
 		ip := net.IP(wls.GetIpAddress())
 		u.status(fmt.Sprintf("Upgrading channel to Wi-Fi LAN (%s:%d)...", ip.String(), wls.GetWifiPort()))
-		newConn, err = (&net.Dialer{Timeout: 6 * time.Second}).DialContext(dialCtx, "tcp", net.JoinHostPort(ip.String(), strconv.Itoa(int(wls.GetWifiPort()))))
+		newConn, err = (&net.Dialer{Timeout: 2500 * time.Millisecond}).DialContext(dialCtx, "tcp", net.JoinHostPort(ip.String(), strconv.Itoa(int(wls.GetWifiPort()))))
 		if err != nil {
 			return err
 		}
@@ -314,7 +314,7 @@ func (u *upgradeState) offerLocalWifiLanUpgrade(ctx context.Context, wc *wireCon
 
 	go func() {
 		defer ln.Close()
-		acceptCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		acceptCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		go func() {
 			<-acceptCtx.Done()

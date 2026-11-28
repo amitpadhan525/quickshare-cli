@@ -276,7 +276,16 @@ func isTransientBTConnectErr(err error) bool {
 
 // DialRFCOMM discovers the NearbySharing RFCOMM channel via SDP and connects over AF_BLUETOOTH.
 func DialRFCOMM(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (net.Conn, error) {
-	ch, err := resolveRFCOMMChannel(ctx, mac, uuidBytes)
+	return dialRFCOMMWithAttempts(ctx, mac, uuidBytes, 2)
+}
+
+// DialRFCOMMOnce attempts a single fast SDP + RFCOMM connect without retry delay.
+func DialRFCOMMOnce(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (net.Conn, error) {
+	return dialRFCOMMWithAttempts(ctx, mac, uuidBytes, 1)
+}
+
+func dialRFCOMMWithAttempts(ctx context.Context, mac [6]byte, uuidBytes [16]byte, attempts int) (net.Conn, error) {
+	ch, err := resolveRFCOMMChannel(ctx, mac, uuidBytes, attempts)
 	if err != nil {
 		return nil, fmt.Errorf("resolve RFCOMM channel for %s: %w", FormatMAC(mac), err)
 	}
@@ -287,7 +296,7 @@ func DialRFCOMM(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (net.Conn,
 	}
 	setBTSecurityLow(fd)
 
-	dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	if err := connectBTNonBlocking(dialCtx, fd, &unix.SockaddrRFCOMM{
 		Addr:    reverseMAC(mac),
@@ -305,9 +314,12 @@ func DialRFCOMM(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (net.Conn,
 	return conn, nil
 }
 
-func resolveRFCOMMChannel(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (uint8, error) {
+func resolveRFCOMMChannel(ctx context.Context, mac [6]byte, uuidBytes [16]byte, attempts int) (uint8, error) {
+	if attempts < 1 {
+		attempts = 1
+	}
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < attempts; attempt++ {
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
@@ -315,7 +327,7 @@ func resolveRFCOMMChannel(ctx context.Context, mac [6]byte, uuidBytes [16]byte) 
 			select {
 			case <-ctx.Done():
 				return 0, ctx.Err()
-			case <-time.After(350 * time.Millisecond):
+			case <-time.After(150 * time.Millisecond):
 			}
 		}
 		ch, err := resolveRFCOMMChannelOnce(ctx, mac, uuidBytes)
@@ -331,7 +343,7 @@ func resolveRFCOMMChannel(ctx context.Context, mac [6]byte, uuidBytes [16]byte) 
 }
 
 func resolveRFCOMMChannelOnce(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (uint8, error) {
-	sdpCtx, cancel := context.WithTimeout(ctx, 7500*time.Millisecond)
+	sdpCtx, cancel := context.WithTimeout(ctx, 5800*time.Millisecond)
 	defer cancel()
 
 	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_STREAM, unix.BTPROTO_L2CAP)

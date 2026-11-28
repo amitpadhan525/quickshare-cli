@@ -132,7 +132,7 @@ func executeSend(ctx context.Context, cfg sendConfig) error {
 		if cfg.useQR {
 			waitDur = 2 * time.Minute
 		} else {
-			waitDur = 5 * time.Second
+			waitDur = 3500 * time.Millisecond
 		}
 	}
 
@@ -303,14 +303,37 @@ func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error
 	if len(addrs) == 0 && !hasRFCOMM && !hasL2CAP {
 		return nil, fmt.Errorf("peer %s has no reachable IP or Bluetooth address", p.Name)
 	}
-	dialer := &net.Dialer{Timeout: 8 * time.Second}
 	var lastErr error
-	for _, addr := range addrs {
-		conn, err := dialer.DialContext(ctx, "tcp", addr)
-		if err == nil {
+	if len(addrs) > 0 {
+		if conn, err := dialTCPConcurrent(ctx, addrs, 3*time.Second); err == nil {
 			return conn, nil
+		} else {
+			lastErr = err
 		}
-		lastErr = err
+	}
+	if hasL2CAP && hasRFCOMM {
+		if !p.BTAddrExplicit {
+			fmt.Printf("  [BETA] Connecting via BLE L2CAP (%s PSM %d)...\n", bt.FormatMAC(p.BLEAddr), p.BLEPSM)
+			if conn, err := bt.DialBLEL2CAP(ctx, p.BLEAddr, p.BLEAddrType, p.BLEPSM); err == nil {
+				return conn, nil
+			} else {
+				lastErr = err
+			}
+			fmt.Printf("  [BETA] Fallback to Bluetooth RFCOMM (%s)...\n", bt.FormatMAC(p.BTAddr))
+			if conn, err := bt.DialRFCOMMOnce(ctx, p.BTAddr, bt.NearbySharingUUIDBytes()); err == nil {
+				return conn, nil
+			} else {
+				lastErr = err
+			}
+		} else {
+			fmt.Printf("  [BETA] Connecting via Bluetooth (RFCOMM %s / BLE L2CAP #%d)...\n", bt.FormatMAC(p.BTAddr), p.BLEPSM)
+			if conn, err := raceBluetoothDial(ctx, p); err == nil {
+				return conn, nil
+			} else {
+				lastErr = err
+			}
+		}
+		return nil, fmt.Errorf("connect to %s (%v): %w", p.Name, addrs, lastErr)
 	}
 	if hasRFCOMM {
 		fmt.Printf("  [BETA] Connecting via Bluetooth RFCOMM (%s)...\n", bt.FormatMAC(p.BTAddr))
@@ -329,6 +352,107 @@ func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error
 		lastErr = err
 	}
 	return nil, fmt.Errorf("connect to %s (%v): %w", p.Name, addrs, lastErr)
+}
+
+func dialTCPConcurrent(ctx context.Context, addrs []string, timeout time.Duration) (net.Conn, error) {
+	if len(addrs) == 1 {
+		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addrs[0])
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	type dialRes struct {
+		conn net.Conn
+		err  error
+	}
+	ch := make(chan dialRes, len(addrs))
+	for _, a := range addrs {
+		go func(addr string) {
+			c, err := (&net.Dialer{Timeout: timeout}).DialContext(dialCtx, "tcp", addr)
+			ch <- dialRes{conn: c, err: err}
+		}(a)
+	}
+	var lastErr error
+	for received := 0; received < len(addrs); {
+		r := <-ch
+		received++
+		if r.err == nil {
+			cancel()
+			if rem := len(addrs) - received; rem > 0 {
+				go func() {
+					for i := 0; i < rem; i++ {
+						if extra := <-ch; extra.conn != nil {
+							_ = extra.conn.Close()
+						}
+					}
+				}()
+			}
+			return r.conn, nil
+		}
+		lastErr = r.err
+	}
+	return nil, lastErr
+}
+
+func raceBluetoothDial(ctx context.Context, p discovery.Peer) (net.Conn, error) {
+	raceCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type dialRes struct {
+		conn net.Conn
+		err  error
+	}
+	ch := make(chan dialRes, 2)
+	go func() {
+		c, err := bt.DialRFCOMMOnce(raceCtx, p.BTAddr, bt.NearbySharingUUIDBytes())
+		ch <- dialRes{conn: c, err: err}
+	}()
+	// Stagger BLE L2CAP by 1.2s so fast Classic RFCOMM wins cleanly while stalled paging triggers L2CAP immediately.
+	l2Started := false
+	timer := time.NewTimer(1200 * time.Millisecond)
+	defer timer.Stop()
+
+	var lastErr error
+	remaining := 2
+	for remaining > 0 {
+		if !l2Started {
+			select {
+			case r := <-ch:
+				if r.err == nil {
+					cancel()
+					return r.conn, nil
+				}
+				lastErr = r.err
+				remaining--
+				timer.Stop()
+				l2Started = true
+				go func() {
+					c, err := bt.DialBLEL2CAP(raceCtx, p.BLEAddr, p.BLEAddrType, p.BLEPSM)
+					ch <- dialRes{conn: c, err: err}
+				}()
+			case <-timer.C:
+				l2Started = true
+				go func() {
+					c, err := bt.DialBLEL2CAP(raceCtx, p.BLEAddr, p.BLEAddrType, p.BLEPSM)
+					ch <- dialRes{conn: c, err: err}
+				}()
+			}
+		} else {
+			r := <-ch
+			remaining--
+			if r.err == nil {
+				cancel()
+				go func(left int) {
+					for range left {
+						if extra := <-ch; extra.conn != nil {
+							_ = extra.conn.Close()
+						}
+					}
+				}(remaining)
+				return r.conn, nil
+			}
+			lastErr = r.err
+		}
+	}
+	return nil, lastErr
 }
 
 func collectFiles(inputs []string) ([]string, error) {

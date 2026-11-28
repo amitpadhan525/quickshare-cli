@@ -24,7 +24,7 @@ func ConnectTemporary(ctx context.Context, ssid, password string) (cleanup func(
 	prevUUID, wifiDev := activeWifiConnection(ctx)
 
 	connect := func() error {
-		args := []string{"--wait", "12", "device", "wifi", "connect", ssid}
+		args := []string{"--wait", "8", "device", "wifi", "connect", ssid}
 		if password != "" {
 			args = append(args, "password", password)
 		}
@@ -45,7 +45,7 @@ func ConnectTemporary(ctx context.Context, ssid, password string) (cleanup func(
 		select {
 		case <-ctx.Done():
 			return nil, "", ctx.Err()
-		case <-time.After(1200 * time.Millisecond):
+		case <-time.After(600 * time.Millisecond):
 		}
 		if retryErr := connect(); retryErr != nil {
 			if prevUUID != "" {

@@ -84,7 +84,7 @@ func PickDeviceWithBLE(ctx context.Context, selfID string, scanDur time.Duration
 	cancel()
 	select {
 	case <-browseDone:
-	case <-time.After(1800 * time.Millisecond):
+	case <-time.After(700 * time.Millisecond):
 	}
 	if err != nil {
 		return DevicePickerResult{}, err
