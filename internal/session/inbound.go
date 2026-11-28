@@ -29,14 +29,16 @@ type IncomingOffer struct {
 
 // InboundCallbacks configures user consent and progress reporting for an incoming session.
 type InboundCallbacks struct {
-	OutputDir        string
-	LocalEndpointID  string
-	AllowWifiUpgrade bool
-	OnStatus         func(msg string)
-	OnConsent        func(ctx context.Context, offer IncomingOffer) (bool, error)
-	OnProgress       func(progress TransferProgress)
-	OnText           func(title string, kind sharing.TextMetadata_Type, content string)
-	OnFileDone       func(item FileItem)
+	OutputDir         string
+	LocalEndpointID   string
+	AllowWifiUpgrade  bool
+	UpgradeListenPort int
+	AcceptUpgradeConn func(remoteEndpointID string) (<-chan net.Conn, func())
+	OnStatus          func(msg string)
+	OnConsent         func(ctx context.Context, offer IncomingOffer) (bool, error)
+	OnProgress        func(progress TransferProgress)
+	OnText            func(title string, kind sharing.TextMetadata_Type, content string)
+	OnFileDone        func(item FileItem)
 }
 
 type incomingFileState struct {
@@ -56,9 +58,11 @@ type readResult struct {
 func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) error {
 	wc := newWireConn(conn)
 	upg := &upgradeState{
-		localID:     cb.LocalEndpointID,
-		allowWifiAP: cb.AllowWifiUpgrade,
-		onStatus:    cb.OnStatus,
+		localID:         cb.LocalEndpointID,
+		allowWifiAP:     cb.AllowWifiUpgrade,
+		upgradePort:     cb.UpgradeListenPort,
+		acceptUpgradeFn: cb.AcceptUpgradeConn,
+		onStatus:        cb.OnStatus,
 	}
 	defer func() {
 		wc.close()
@@ -158,7 +162,7 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 
 	// If initial connection came over Bluetooth, offer the fastest reachable Wi-Fi upgrade (LAN or Hotspot).
 	if cb.AllowWifiUpgrade && conn.RemoteAddr() != nil && conn.RemoteAddr().Network() == "bluetooth" {
-		upg.setPeerCapabilities(creq.GetMediums(), creq.GetMediumMetadata())
+		upg.setPeerContext(creq.GetEndpointId(), creq.GetMediums(), creq.GetMediumMetadata())
 		upg.startBestWifiUpgrade(ctx, wc)
 	}
 

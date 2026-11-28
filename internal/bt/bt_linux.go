@@ -312,17 +312,18 @@ func isTransientBTConnectErr(err error) bool {
 		errors.Is(err, unix.EAGAIN) ||
 		errors.Is(err, unix.ETIMEDOUT) ||
 		errors.Is(err, unix.EBUSY) ||
+		errors.Is(err, unix.ECONNRESET) ||
 		errors.Is(err, context.DeadlineExceeded)
 }
 
 // DialRFCOMM discovers the NearbySharing RFCOMM channel via SDP and connects over AF_BLUETOOTH.
 func DialRFCOMM(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (net.Conn, error) {
-	return dialRFCOMMWithAttempts(ctx, mac, uuidBytes, 2)
+	return dialRFCOMMWithAttempts(ctx, mac, uuidBytes, 3)
 }
 
-// DialRFCOMMOnce attempts a single fast SDP + RFCOMM connect without retry delay.
+// DialRFCOMMOnce attempts a fast SDP lookup + RFCOMM connect with brief transient HCI retry.
 func DialRFCOMMOnce(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (net.Conn, error) {
-	return dialRFCOMMWithAttempts(ctx, mac, uuidBytes, 1)
+	return dialRFCOMMWithAttempts(ctx, mac, uuidBytes, 2)
 }
 
 func dialRFCOMMWithAttempts(ctx context.Context, mac [6]byte, uuidBytes [16]byte, attempts int) (net.Conn, error) {
@@ -335,28 +336,59 @@ func dialRFCOMMWithAttempts(ctx context.Context, mac [6]byte, uuidBytes [16]byte
 		return nil, fmt.Errorf("resolve RFCOMM channel for %s: %w", FormatMAC(mac), err)
 	}
 
-	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_STREAM, unix.BTPROTO_RFCOMM)
-	if err != nil {
-		return nil, fmt.Errorf("create RFCOMM socket: %w", err)
-	}
-	setBTSecurityLow(fd)
-
-	dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	if err := connectBTNonBlocking(dialCtx, fd, &unix.SockaddrRFCOMM{
-		Addr:    reverseMAC(mac),
-		Channel: ch,
-	}); err != nil {
-		_ = unix.Close(fd)
-		return nil, fmt.Errorf("connect RFCOMM %s ch %d: %w", FormatMAC(mac), ch, err)
+	// Allow Bluetooth controller (especially combo Wi-Fi/BT chips) to finish tearing
+	// down the SDP L2CAP ACL link before paging RFCOMM on the same peer MAC.
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(200 * time.Millisecond):
 	}
 
-	conn, err := newBTConn(fd, btAddr{mac: "local"}, btAddr{mac: FormatMAC(mac), channel: ch})
-	if err != nil {
-		_ = unix.Close(fd)
-		return nil, err
+	if attempts < 1 {
+		attempts = 1
 	}
-	return conn, nil
+	var lastErr error
+	for attempt := 0; attempt < attempts; attempt++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+
+		fd, sErr := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_STREAM, unix.BTPROTO_RFCOMM)
+		if sErr != nil {
+			return nil, fmt.Errorf("create RFCOMM socket: %w", sErr)
+		}
+		setBTSecurityLow(fd)
+
+		dialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		cErr := connectBTNonBlocking(dialCtx, fd, &unix.SockaddrRFCOMM{
+			Addr:    reverseMAC(mac),
+			Channel: ch,
+		})
+		cancel()
+		if cErr != nil {
+			_ = unix.Close(fd)
+			lastErr = fmt.Errorf("connect RFCOMM %s ch %d: %w", FormatMAC(mac), ch, cErr)
+			if !isTransientBTConnectErr(cErr) {
+				return nil, lastErr
+			}
+			continue
+		}
+
+		conn, nErr := newBTConn(fd, btAddr{mac: "local"}, btAddr{mac: FormatMAC(mac), channel: ch})
+		if nErr != nil {
+			_ = unix.Close(fd)
+			return nil, nErr
+		}
+		return conn, nil
+	}
+	return nil, lastErr
 }
 
 func resolveRFCOMMChannel(ctx context.Context, mac [6]byte, uuidBytes [16]byte, attempts int) (uint8, error) {

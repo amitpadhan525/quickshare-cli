@@ -132,6 +132,15 @@ func Supports5GHz() bool {
 	return hasWifiPropertyYes("WIFI-PROPERTIES.5GHZ")
 }
 
+// IsFirewallBlockingRandomPorts reports whether an active host firewall (e.g. ufw)
+// is expected to block unsolicited ephemeral (:0) TCP listeners.
+func IsFirewallBlockingRandomPorts() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "systemctl", "is-active", "ufw").Output()
+	return err == nil && strings.TrimSpace(string(out)) == "active"
+}
+
 // DefaultGateway returns the active IPv4 gateway address for ifaceName via NetworkManager.
 func DefaultGateway(ifaceName string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

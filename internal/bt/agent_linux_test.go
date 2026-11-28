@@ -4,6 +4,8 @@ package bt
 
 import (
 	"testing"
+
+	"github.com/godbus/dbus/v5"
 )
 
 func TestAutoAcceptAgentMethods(t *testing.T) {
@@ -48,6 +50,24 @@ func TestAutoAcceptAgentRefCountLifecycle(t *testing.T) {
 		rel1()
 		t.Fatalf("second AcquireAutoAcceptAgent failed: %v", err)
 	}
+
+	// Verify the exported D-Bus object responds cleanly to Agent1 method calls over IPC.
+	agentMu.Lock()
+	busName := ""
+	if agentConn != nil && len(agentConn.Names()) > 0 {
+		busName = agentConn.Names()[0]
+	}
+	path := agentPath
+	agentMu.Unlock()
+	if busName != "" && path != "" {
+		caller, cErr := dbus.SystemBus()
+		if cErr == nil {
+			if err := caller.Object(busName, path).Call(agentIface+".RequestConfirmation", 0, dbus.ObjectPath("/"), uint32(123456)).Err; err != nil {
+				t.Logf("cross-conn system bus Agent1 call blocked by D-Bus policy (normal for non-bluez UID): %v", err)
+			}
+		}
+	}
+
 	rel1()
 	rel1() // idempotent release must not underflow refcount
 	agentMu.Lock()

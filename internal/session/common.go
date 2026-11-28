@@ -124,19 +124,21 @@ func readConnectionResponse(wc *wireConn) (*connections.OfflineFrame, error) {
 
 // wireConn serializes writes over a net.Conn and switches cleanly to UKEY2 encryption and upgraded links.
 type wireConn struct {
-	wconn              net.Conn
-	rconn              net.Conn
-	pendingConn        net.Conn
-	priorConn          net.Conn
-	pauseCh            chan struct{}
-	sawRemoteLastWrite bool
-	upgradeMu          sync.Mutex
-	writeMu            sync.Mutex
-	encMu              sync.RWMutex
-	ukeySess           *ukey2.Session
-	encrypted          bool
-	closedOnce         sync.Once
-	closedCh           chan struct{}
+	wconn                net.Conn
+	rconn                net.Conn
+	pendingConn          net.Conn
+	priorConn            net.Conn
+	pauseCh              chan struct{}
+	sawRemoteLastWrite   bool
+	sentSafeToClose      bool
+	sawRemoteSafeToClose bool
+	upgradeMu            sync.Mutex
+	writeMu              sync.Mutex
+	encMu                sync.RWMutex
+	ukeySess             *ukey2.Session
+	encrypted            bool
+	closedOnce           sync.Once
+	closedCh             chan struct{}
 }
 
 func newWireConn(conn net.Conn) *wireConn {
@@ -269,6 +271,13 @@ func (w *wireConn) commitWriterUpgrade(newConn net.Conn) error {
 		if safeOut, sErr := w.sealOfflineFrameLocked(safeFrame); sErr == nil {
 			_ = protocol.WriteFrame(oldConn, safeOut)
 		}
+		w.upgradeMu.Lock()
+		w.sentSafeToClose = true
+		bothDone := w.sawRemoteSafeToClose
+		w.upgradeMu.Unlock()
+		if bothDone {
+			w.completeReaderUpgrade()
+		}
 	}
 
 	// Safety net in case a remote stack switches sockets without sending SAFE_TO_CLOSE_PRIOR_CHANNEL.
@@ -296,10 +305,27 @@ func (w *wireConn) commitWriterUpgrade(newConn net.Conn) error {
 func (w *wireConn) handleLastWriteOnPrior() {
 	w.upgradeMu.Lock()
 	w.sawRemoteLastWrite = true
-	ready := w.pendingConn != nil
+	ready := w.pendingConn != nil && !w.sentSafeToClose
 	w.upgradeMu.Unlock()
 	if ready {
 		_ = w.writeOfflineFrameOnPrior(newBandwidthUpgradeEventFrame(connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL))
+		w.upgradeMu.Lock()
+		w.sentSafeToClose = true
+		bothDone := w.sawRemoteSafeToClose
+		w.upgradeMu.Unlock()
+		if bothDone {
+			w.completeReaderUpgrade()
+		}
+	}
+}
+
+func (w *wireConn) markRemoteSafeToClose() {
+	w.upgradeMu.Lock()
+	w.sawRemoteSafeToClose = true
+	bothDone := w.sentSafeToClose && w.pendingConn != nil
+	w.upgradeMu.Unlock()
+	if bothDone {
+		w.completeReaderUpgrade()
 	}
 }
 
@@ -314,6 +340,8 @@ func (w *wireConn) completeReaderUpgrade() bool {
 	w.priorConn = nil
 	w.pauseCh = nil
 	w.sawRemoteLastWrite = false
+	w.sentSafeToClose = false
+	w.sawRemoteSafeToClose = false
 	w.upgradeMu.Unlock()
 
 	if pc != nil {
@@ -337,7 +365,7 @@ func (w *wireConn) readFrame() ([]byte, error) {
 	raw, err := protocol.ReadFrame(w.rconn)
 	if err != nil {
 		w.upgradeMu.Lock()
-		hasPending := w.pendingConn != nil && w.sawRemoteLastWrite
+		hasPending := w.pendingConn != nil && w.sawRemoteSafeToClose
 		w.upgradeMu.Unlock()
 		if hasPending && w.completeReaderUpgrade() {
 			return protocol.ReadFrame(w.rconn)
@@ -347,27 +375,68 @@ func (w *wireConn) readFrame() ([]byte, error) {
 }
 
 func (w *wireConn) readOfflineFrame() (*connections.OfflineFrame, error) {
-	raw, err := w.readFrame()
-	if err != nil {
-		return nil, err
-	}
-	w.encMu.RLock()
-	enc := w.encrypted
-	sess := w.ukeySess
-	w.encMu.RUnlock()
-
-	if enc && sess != nil {
-		plain, err := sess.DecryptMessage(raw)
+	for {
+		raw, err := w.readFrame()
 		if err != nil {
 			return nil, err
 		}
-		raw = plain
+		w.encMu.RLock()
+		enc := w.encrypted
+		sess := w.ukeySess
+		w.encMu.RUnlock()
+
+		if enc && sess != nil {
+			plain, err := sess.DecryptMessage(raw)
+			if err != nil {
+				return nil, err
+			}
+			raw = plain
+		}
+		var frame connections.OfflineFrame
+		if err := proto.Unmarshal(raw, &frame); err != nil {
+			return nil, fmt.Errorf("unmarshal OfflineFrame: %w", err)
+		}
+
+		// Promote reader synchronously on the reader goroutine once both sides finished
+		// SAFE_TO_CLOSE_PRIOR_CHANNEL, and swallow the prior channel's teardown DISCONNECTION.
+		ft := frame.GetV1().GetType()
+		if ft == connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION {
+			if ev := frame.GetV1().GetBandwidthUpgradeNegotiation().GetEventType(); ev == connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL {
+				w.markRemoteSafeToClose()
+			}
+		} else if ft == connections.V1Frame_DISCONNECTION {
+			w.upgradeMu.Lock()
+			inUpgrade := w.pendingConn != nil && (w.sawRemoteLastWrite || w.sawRemoteSafeToClose)
+			w.upgradeMu.Unlock()
+			if inUpgrade && w.completeReaderUpgrade() {
+				continue
+			}
+		}
+		return &frame, nil
 	}
-	var frame connections.OfflineFrame
-	if err := proto.Unmarshal(raw, &frame); err != nil {
-		return nil, fmt.Errorf("unmarshal OfflineFrame: %w", err)
+}
+
+// NewPrefixedFrameConn wraps conn so Reads return an already-read framed payload
+// ([4-byte BE length] + rawFrame) followed seamlessly by remaining bytes from conn.
+func NewPrefixedFrameConn(conn net.Conn, rawFrame []byte) net.Conn {
+	buf := make([]byte, 4+len(rawFrame))
+	binary.BigEndian.PutUint32(buf[:4], uint32(len(rawFrame)))
+	copy(buf[4:], rawFrame)
+	return &prefixedNetConn{Conn: conn, prefix: buf}
+}
+
+type prefixedNetConn struct {
+	net.Conn
+	prefix []byte
+}
+
+func (p *prefixedNetConn) Read(b []byte) (int, error) {
+	if len(p.prefix) > 0 {
+		n := copy(b, p.prefix)
+		p.prefix = p.prefix[n:]
+		return n, nil
 	}
-	return &frame, nil
+	return p.Conn.Read(b)
 }
 
 func (w *wireConn) sendBytesPayload(payloadID int64, data []byte) error {

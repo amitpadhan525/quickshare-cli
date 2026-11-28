@@ -10,17 +10,17 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/amitpadhan525/quickshare-cli/internal/ble"
 	"github.com/amitpadhan525/quickshare-cli/internal/bt"
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
+	"github.com/amitpadhan525/quickshare-cli/internal/pb/connections"
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/sharing"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 	"github.com/amitpadhan525/quickshare-cli/internal/session"
 	"github.com/amitpadhan525/quickshare-cli/internal/tui"
+	"google.golang.org/protobuf/proto"
 )
 
 func runReceive(ctx context.Context, args []string, appCfg config.Config) error {
@@ -76,10 +76,8 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	rxCtx, rxCancel := context.WithCancel(ctx)
 	defer rxCancel()
 
-	var slot0Store atomic.Value
-	var blePSM uint16
-	var stopBT, stopL2 func()
-	var btErr, l2Err error
+	var stopBT func()
+	var btErr error
 	if *beta {
 		stopBT, btErr = bt.ListenRFCOMM(rxCtx, bt.NearbySharingUUID(), func(c net.Conn) {
 			select {
@@ -91,31 +89,13 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 		if stopBT != nil {
 			defer stopBT()
 		}
-		adapterMAC, _ := ble.LocalAdapterMAC()
-		blePSM, stopL2, l2Err = bt.ListenBLEL2CAP(rxCtx, adapterMAC, func() []byte {
-			if v := slot0Store.Load(); v != nil {
-				b, _ := v.([]byte)
-				return b
-			}
-			return nil
-		}, func(c net.Conn) {
-			select {
-			case connCh <- c:
-			case <-rxCtx.Done():
-				_ = c.Close()
-			}
-		})
-		if stopL2 != nil {
-			defer stopL2()
-		}
 	}
 
-	adv, err := discovery.AdvertiseWithBLEPSM(endpointID, epInfo, listenPort, blePSM)
+	// Keep BLE PSM = 0 on 0xFEF3 advertisements so Android connects directly via Classic
+	// RFCOMM NearbySharing (matching Windows 11) rather than attempting LE CoC against a BlueZ RPA.
+	adv, err := discovery.AdvertiseWithBLEPSM(endpointID, epInfo, listenPort, 0)
 	if err != nil {
 		return err
-	}
-	if s0 := adv.BLESlot0(); len(s0) > 0 {
-		slot0Store.Store(s0)
 	}
 	defer adv.Close()
 
@@ -146,14 +126,27 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 
 	if *beta {
 		if btErr == nil && stopBT != nil {
-			fmt.Printf("  Bluetooth   : [BETA] RFCOMM listener active\n")
+			fmt.Printf("  Bluetooth   : [BETA] RFCOMM listener active (auto-accept Agent1 enabled)\n")
 		} else if btErr != nil && *verbose {
 			fmt.Printf("  Bluetooth   : RFCOMM inactive (%v)\n", btErr)
 		}
-		if l2Err == nil && stopL2 != nil {
-			fmt.Printf("  Bluetooth   : [BETA] BLE L2CAP listener active (PSM %d)\n", blePSM)
-		} else if l2Err != nil && *verbose {
-			fmt.Printf("  Bluetooth   : BLE L2CAP inactive (%v)\n", l2Err)
+	}
+
+	var upgMu sync.Mutex
+	upgWaiters := make(map[string]chan net.Conn)
+	acceptUpgradeConn := func(remoteID string) (<-chan net.Conn, func()) {
+		ch := make(chan net.Conn, 1)
+		upgMu.Lock()
+		upgWaiters[remoteID] = ch
+		upgMu.Unlock()
+		var once sync.Once
+		return ch, func() {
+			once.Do(func() {
+				upgMu.Lock()
+				delete(upgWaiters, remoteID)
+				upgMu.Unlock()
+				close(ch)
+			})
 		}
 	}
 
@@ -163,12 +156,53 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 			if aErr != nil {
 				return
 			}
-			select {
-			case connCh <- conn:
-			case <-rxCtx.Done():
-				_ = conn.Close()
-				return
-			}
+			go func(c net.Conn) {
+				_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+				rawFrame, rErr := protocol.ReadFrame(c)
+				_ = c.SetReadDeadline(time.Time{})
+				if rErr != nil {
+					_ = c.Close()
+					return
+				}
+				var frame connections.OfflineFrame
+				if proto.Unmarshal(rawFrame, &frame) == nil &&
+					frame.GetV1().GetType() == connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION &&
+					frame.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() == connections.BandwidthUpgradeNegotiationFrame_CLIENT_INTRODUCTION {
+					intro := frame.GetV1().GetBandwidthUpgradeNegotiation().GetClientIntroduction()
+					remoteID := intro.GetEndpointId()
+					upgMu.Lock()
+					ch := upgWaiters[remoteID]
+					upgMu.Unlock()
+					if ch == nil {
+						_ = c.Close()
+						return
+					}
+					ackBytes, mErr := session.NewClientIntroductionAckBytes()
+					if mErr != nil || protocol.WriteFrame(c, ackBytes) != nil {
+						_ = c.Close()
+						return
+					}
+					upgMu.Lock()
+					if cur := upgWaiters[remoteID]; cur == ch {
+						select {
+						case ch <- c:
+							c = nil
+						default:
+						}
+					}
+					upgMu.Unlock()
+					if c != nil {
+						_ = c.Close()
+					}
+					return
+				}
+				wrapped := session.NewPrefixedFrameConn(c, rawFrame)
+				select {
+				case connCh <- wrapped:
+				case <-rxCtx.Done():
+					_ = wrapped.Close()
+				}
+			}(conn)
 		}
 	}()
 
@@ -180,9 +214,11 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 		}
 		var progressPrinted bool
 		err := session.HandleInbound(ctx, c, session.InboundCallbacks{
-			OutputDir:        resolvedDir,
-			LocalEndpointID:  endpointID,
-			AllowWifiUpgrade: *beta,
+			OutputDir:         resolvedDir,
+			LocalEndpointID:   endpointID,
+			AllowWifiUpgrade:  *beta,
+			UpgradeListenPort: listenPort,
+			AcceptUpgradeConn: acceptUpgradeConn,
 			OnStatus: func(msg string) {
 				if progressPrinted {
 					fmt.Println()

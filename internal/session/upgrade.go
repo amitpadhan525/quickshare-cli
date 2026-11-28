@@ -18,16 +18,20 @@ import (
 )
 
 type upgradeState struct {
-	mu           sync.Mutex
-	inFlight     bool
-	hotspotTried bool
-	lanOffered   bool
-	cleanups     []func()
-	onStatus     func(string)
-	localID      string
-	allowWifiAP  bool
-	peerMediums  []connections.ConnectionRequestFrame_Medium
-	peerMeta     *connections.MediumMetadata
+	mu              sync.Mutex
+	inFlight        bool
+	hotspotTried    bool
+	localAPStarted  bool
+	lanOffered      bool
+	cleanups        []func()
+	onStatus        func(string)
+	localID         string
+	peerID          string
+	allowWifiAP     bool
+	upgradePort     int
+	acceptUpgradeFn func(remoteEndpointID string) (<-chan net.Conn, func())
+	peerMediums     []connections.ConnectionRequestFrame_Medium
+	peerMeta        *connections.MediumMetadata
 }
 
 func (u *upgradeState) addCleanup(fn func()) {
@@ -55,8 +59,9 @@ func (u *upgradeState) status(msg string) {
 	}
 }
 
-func (u *upgradeState) setPeerCapabilities(mediums []connections.ConnectionRequestFrame_Medium, meta *connections.MediumMetadata) {
+func (u *upgradeState) setPeerContext(peerID string, mediums []connections.ConnectionRequestFrame_Medium, meta *connections.MediumMetadata) {
 	u.mu.Lock()
+	u.peerID = peerID
 	u.peerMediums = append([]connections.ConnectionRequestFrame_Medium(nil), mediums...)
 	u.peerMeta = meta
 	u.mu.Unlock()
@@ -312,6 +317,13 @@ func (u *upgradeState) handleFrame(ctx context.Context, wc *wireConn, frame *con
 			u.mu.Unlock()
 			if offered && u.allowWifiAP {
 				u.startHotspotUpgrade(ctx, wc)
+			}
+		} else if med == connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WIFI_HOTSPOT {
+			u.mu.Lock()
+			alreadyStarted := u.localAPStarted
+			u.mu.Unlock()
+			if !alreadyStarted && u.allowWifiAP && wifi.CanHostHotspot() {
+				u.offerLocalHotspotUpgrade(ctx, wc)
 			}
 		}
 
@@ -572,57 +584,108 @@ func (u *upgradeState) startHotspotUpgrade(ctx context.Context, wc *wireConn) {
 	}
 	u.hotspotTried = true
 	meta := u.peerMeta
+	canAskPeer := meta != nil && meta.GetMediumRole().GetSupportWifiHotspotHost()
+	canHost := wifi.CanHostHotspot()
+	fwBlocksRandom := wifi.IsFirewallBlockingRandomPorts() && u.upgradePort == 0
 	u.mu.Unlock()
 
-	if wifi.CanHostHotspot() {
-		u.offerLocalHotspotUpgrade(ctx, wc)
-		return
-	}
-	if meta != nil && meta.GetMediumRole().GetSupportWifiHotspotHost() {
+	// Prefer asking the peer (Android phone) to host its hotspot when supported so our
+	// outbound TCP dial bypasses host firewalls (e.g. ufw). Fall back to local SoftAP if
+	// the peer cannot host, rejects the request, or does not respond within 2.5s.
+	if canAskPeer && (fwBlocksRandom || !canHost || wifi.IsFirewallBlockingRandomPorts()) {
 		u.status("[BETA] Requesting peer Wi-Fi Hotspot for high-speed transfer...")
-		_ = wc.writeOfflineFrame(newUpgradePathRequestFrame(connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WIFI_HOTSPOT))
+		if err := wc.writeOfflineFrame(newUpgradePathRequestFrame(connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WIFI_HOTSPOT)); err == nil {
+			if canHost {
+				go func() {
+					t := time.NewTimer(2500 * time.Millisecond)
+					defer t.Stop()
+					select {
+					case <-ctx.Done():
+						return
+					case <-t.C:
+						u.mu.Lock()
+						busy := u.inFlight || u.localAPStarted
+						u.mu.Unlock()
+						if !busy {
+							u.offerLocalHotspotUpgrade(ctx, wc)
+						}
+					}
+				}()
+			}
+			return
+		}
+	}
+
+	if canHost {
+		u.offerLocalHotspotUpgrade(ctx, wc)
 	}
 }
 
-func (u *upgradeState) acceptServerUpgradeConn(ctx context.Context, wc *wireConn, ln net.Listener, waitTimeout time.Duration, onTimeout func()) {
-	defer ln.Close()
-	acceptCtx, cancel := context.WithTimeout(ctx, waitTimeout)
-	defer cancel()
-	go func() {
-		<-acceptCtx.Done()
-		_ = ln.Close()
-	}()
+func (u *upgradeState) openUpgradeEndpoint() (port int, waitFn func(ctx context.Context, waitTimeout time.Duration) (net.Conn, error), closeFn func()) {
+	if u.upgradePort > 0 && u.acceptUpgradeFn != nil && u.peerID != "" {
+		ch, unreg := u.acceptUpgradeFn(u.peerID)
+		return u.upgradePort, func(ctx context.Context, waitTimeout time.Duration) (net.Conn, error) {
+			t := time.NewTimer(waitTimeout)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-t.C:
+				return nil, context.DeadlineExceeded
+			case c := <-ch:
+				if c == nil {
+					return nil, errors.New("upgrade waiter closed")
+				}
+				return c, nil
+			}
+		}, unreg
+	}
 
-	newConn, err := ln.Accept()
+	ln, err := net.Listen("tcp", ":0")
 	if err != nil {
-		if ctx.Err() == nil && onTimeout != nil {
-			onTimeout()
+		return 0, nil, func() {}
+	}
+	port = ln.Addr().(*net.TCPAddr).Port
+	return port, func(ctx context.Context, waitTimeout time.Duration) (net.Conn, error) {
+		acceptCtx, cancel := context.WithTimeout(ctx, waitTimeout)
+		defer cancel()
+		go func() {
+			<-acceptCtx.Done()
+			_ = ln.Close()
+		}()
+		c, aErr := ln.Accept()
+		if aErr != nil {
+			return nil, aErr
 		}
-		return
-	}
-	_ = newConn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	introRaw, err := protocol.ReadFrame(newConn)
-	_ = newConn.SetReadDeadline(time.Time{})
-	if err != nil {
-		_ = newConn.Close()
-		return
-	}
-	var introFrame connections.OfflineFrame
-	if err := proto.Unmarshal(introRaw, &introFrame); err != nil ||
-		introFrame.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() != connections.BandwidthUpgradeNegotiationFrame_CLIENT_INTRODUCTION {
-		_ = newConn.Close()
-		return
-	}
-	ackRaw, err := proto.Marshal(newClientIntroductionAckFrame())
-	if err != nil {
-		_ = newConn.Close()
-		return
-	}
-	if err := protocol.WriteFrame(newConn, ackRaw); err != nil {
-		_ = newConn.Close()
-		return
-	}
-	_ = wc.commitWriterUpgrade(newConn)
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		introRaw, rErr := protocol.ReadFrame(c)
+		_ = c.SetReadDeadline(time.Time{})
+		if rErr != nil {
+			_ = c.Close()
+			return nil, rErr
+		}
+		var introFrame connections.OfflineFrame
+		if uErr := proto.Unmarshal(introRaw, &introFrame); uErr != nil ||
+			introFrame.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() != connections.BandwidthUpgradeNegotiationFrame_CLIENT_INTRODUCTION {
+			_ = c.Close()
+			return nil, errors.New("expected CLIENT_INTRODUCTION")
+		}
+		ackRaw, mErr := proto.Marshal(newClientIntroductionAckFrame())
+		if mErr != nil {
+			_ = c.Close()
+			return nil, mErr
+		}
+		if wErr := protocol.WriteFrame(c, ackRaw); wErr != nil {
+			_ = c.Close()
+			return nil, wErr
+		}
+		return c, nil
+	}, func() { _ = ln.Close() }
+}
+
+// NewClientIntroductionAckBytes marshals a Nearby CLIENT_INTRODUCTION_ACK OfflineFrame.
+func NewClientIntroductionAckBytes() ([]byte, error) {
+	return proto.Marshal(newClientIntroductionAckFrame())
 }
 
 func (u *upgradeState) offerLocalWifiLanUpgrade(ctx context.Context, wc *wireConn, onTimeout func()) {
@@ -633,29 +696,44 @@ func (u *upgradeState) offerLocalWifiLanUpgrade(ctx context.Context, wc *wireCon
 		}
 		return
 	}
-	ln, err := net.Listen("tcp", ":0")
-	if err != nil {
+	port, waitFn, closeFn := u.openUpgradeEndpoint()
+	if port == 0 || waitFn == nil {
 		return
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
 
 	go func() {
+		defer closeFn()
 		if err := wc.writeOfflineFrame(newWifiLanUpgradePathFrame(ip, port)); err != nil {
-			_ = ln.Close()
 			return
 		}
-		u.acceptServerUpgradeConn(ctx, wc, ln, 2500*time.Millisecond, onTimeout)
+		newConn, err := waitFn(ctx, 2500*time.Millisecond)
+		if err != nil {
+			if ctx.Err() == nil && onTimeout != nil {
+				onTimeout()
+			}
+			return
+		}
+		_ = wc.commitWriterUpgrade(newConn)
 	}()
 }
 
 func (u *upgradeState) offerLocalHotspotUpgrade(ctx context.Context, wc *wireConn) {
-	ln, err := net.Listen("tcp", ":0")
-	if err != nil {
+	u.mu.Lock()
+	if u.localAPStarted || !u.allowWifiAP {
+		u.mu.Unlock()
 		return
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
+	u.localAPStarted = true
+	meta := u.peerMeta
+	u.mu.Unlock()
+
+	port, waitFn, closeFn := u.openUpgradeEndpoint()
+	if port == 0 || waitFn == nil {
+		return
+	}
 
 	go func() {
+		defer closeFn()
 		var rnd [6]byte
 		_, _ = rand.Read(rnd[:])
 		ssid := "QS-" + hex.EncodeToString(rnd[:2])
@@ -664,11 +742,7 @@ func (u *upgradeState) offerLocalHotspotUpgrade(ctx context.Context, wc *wireCon
 		u.status(fmt.Sprintf("[BETA] Starting temporary Wi-Fi Hotspot (%s) for high-speed transfer...", ssid))
 		gw, _, cleanup, hErr := wifi.StartHotspot(ctx, ssid, pass)
 		if hErr != nil {
-			_ = ln.Close()
 			u.status(fmt.Sprintf("[BETA] Local hotspot unavailable (%v), requesting peer hotspot...", hErr))
-			u.mu.Lock()
-			meta := u.peerMeta
-			u.mu.Unlock()
 			if meta != nil && meta.GetMediumRole().GetSupportWifiHotspotHost() {
 				_ = wc.writeOfflineFrame(newUpgradePathRequestFrame(connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WIFI_HOTSPOT))
 			}
@@ -677,10 +751,17 @@ func (u *upgradeState) offerLocalHotspotUpgrade(ctx context.Context, wc *wireCon
 		u.addCleanup(cleanup)
 
 		if err := wc.writeOfflineFrame(newWifiHotspotUpgradePathFrame(ssid, pass, gw, port)); err != nil {
-			_ = ln.Close()
 			return
 		}
-		u.acceptServerUpgradeConn(ctx, wc, ln, 15*time.Second, nil)
+		newConn, err := waitFn(ctx, 15*time.Second)
+		if err != nil {
+			if ctx.Err() == nil && meta != nil && meta.GetMediumRole().GetSupportWifiHotspotHost() {
+				u.status("[BETA] Peer could not reach local hotspot, requesting peer hotspot...")
+				_ = wc.writeOfflineFrame(newUpgradePathRequestFrame(connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WIFI_HOTSPOT))
+			}
+			return
+		}
+		_ = wc.commitWriterUpgrade(newConn)
 	}()
 }
 

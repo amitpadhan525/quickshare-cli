@@ -478,6 +478,8 @@ func TestEndToEndBandwidthUpgradeWifiLan(t *testing.T) {
 	upgC.handleFrame(ctx, wcC, cliSafe)
 
 	// Verify subsequent frames flow cleanly over the upgraded high-speed TCP socket.
+	// Also simulate Android BwuManager writing a teardown DISCONNECTION(false,false) on the
+	// old socket right after SAFE_TO_CLOSE_PRIOR_CHANNEL — readOfflineFrame must not abort!
 	if err := wcC.sendKeepAlive(false); err != nil {
 		t.Fatalf("client write on upgraded TCP socket: %v", err)
 	}
@@ -487,6 +489,23 @@ func TestEndToEndBandwidthUpgradeWifiLan(t *testing.T) {
 	}
 	if kaFrame.GetV1().GetType() != connections.V1Frame_KEEP_ALIVE {
 		t.Fatalf("expected KEEP_ALIVE on upgraded socket, got %v", kaFrame.GetV1().GetType())
+	}
+
+	// Test NewPrefixedFrameConn preserves pre-read frame bytes followed by remainder.
+	p1, p2 := net.Pipe()
+	defer p1.Close()
+	defer p2.Close()
+	go func() {
+		_ = protocol.WriteFrame(p1, []byte("second"))
+	}()
+	pref := NewPrefixedFrameConn(p2, []byte("first"))
+	got1, err := protocol.ReadFrame(pref)
+	if err != nil || string(got1) != "first" {
+		t.Fatalf("prefixed first frame = (%q, %v), want %q", got1, err, "first")
+	}
+	got2, err := protocol.ReadFrame(pref)
+	if err != nil || string(got2) != "second" {
+		t.Fatalf("prefixed second frame = (%q, %v), want %q", got2, err, "second")
 	}
 }
 

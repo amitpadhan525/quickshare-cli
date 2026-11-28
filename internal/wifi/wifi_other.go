@@ -18,6 +18,11 @@ func Supports5GHz() bool {
 	return false
 }
 
+// IsFirewallBlockingRandomPorts reports whether a host firewall blocks ephemeral TCP ports.
+func IsFirewallBlockingRandomPorts() bool {
+	return false
+}
+
 // DefaultGateway returns the IPv4 default gateway configured on ifaceName.
 func DefaultGateway(ifaceName string) string {
 	return ""

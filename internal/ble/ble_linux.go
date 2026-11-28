@@ -339,12 +339,6 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 	if call := adapter.CallWithContext(ctx, bluezAdapterIface+".StartDiscovery", 0); call.Err != nil {
 		return fmt.Errorf("start BLE discovery: %w", call.Err)
 	}
-	defer func() {
-		stopCtx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-		defer cancel()
-		_ = adapter.CallWithContext(stopCtx, bluezAdapterIface+".StopDiscovery", 0).Err
-	}()
-
 	var mu sync.Mutex
 	var gattWG sync.WaitGroup
 	gattBusy := make(map[dbus.ObjectPath]bool)
@@ -357,8 +351,11 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 		}()
 		select {
 		case <-done:
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(1500 * time.Millisecond):
 		}
+		stopCtx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		defer cancel()
+		_ = adapter.CallWithContext(stopCtx, bluezAdapterIface+".StopDiscovery", 0).Err
 	}()
 
 	handleServiceData := func(devPath dbus.ObjectPath, svcData map[string]dbus.Variant, addrStr, addrType string) {
@@ -592,7 +589,7 @@ func readSlot0OverGATT(parentCtx context.Context, conn *dbus.Conn, devPath dbus.
 		return nil, [6]byte{}, call.Err
 	}
 	defer func() {
-		dCtx, dCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+		dCtx, dCancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 		defer dCancel()
 		_ = dev.CallWithContext(dCtx, bluezDeviceIface+".Disconnect", 0).Err
 	}()

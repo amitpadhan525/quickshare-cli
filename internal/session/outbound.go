@@ -429,6 +429,8 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 					if !res.frame.GetV1().GetKeepAlive().GetAck() {
 						_ = wc.sendKeepAlive(true)
 					}
+				case connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION:
+					upg.handleFrame(ctx, wc, res.frame)
 				case connections.V1Frame_DISCONNECTION:
 					if d := res.frame.GetV1().GetDisconnection(); d != nil && d.GetRequestSafeToDisconnect() && !d.GetAckSafeToDisconnect() {
 						_ = wc.sendDisconnectionFrame(true, true)
