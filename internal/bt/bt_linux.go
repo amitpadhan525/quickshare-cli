@@ -16,6 +16,46 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// CachedDevice describes a Bluetooth device known to BlueZ.
+type CachedDevice struct {
+	Name  string
+	Addr  [6]byte
+	UUIDs []string
+}
+
+// LookupCachedBTDevices inspects BlueZ's ObjectManager cache for known org.bluez.Device1 objects.
+func LookupCachedBTDevices() []CachedDevice {
+	conn, err := dbus.SystemBus()
+	if err != nil {
+		return nil
+	}
+	var objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	if err := conn.Object(bluezService, "/").
+		Call("org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).
+		Store(&objects); err != nil {
+		return nil
+	}
+	var out []CachedDevice
+	for _, ifaces := range objects {
+		props, ok := ifaces["org.bluez.Device1"]
+		if !ok {
+			continue
+		}
+		addrStr, _ := props["Address"].Value().(string)
+		mac, err := ParseMAC(addrStr)
+		if err != nil || mac == ([6]byte{}) {
+			continue
+		}
+		name, _ := props["Name"].Value().(string)
+		if name == "" {
+			name, _ = props["Alias"].Value().(string)
+		}
+		uuids, _ := props["UUIDs"].Value().([]string)
+		out = append(out, CachedDevice{Name: name, Addr: mac, UUIDs: uuids})
+	}
+	return out
+}
+
 const (
 	bluezService        = "org.bluez"
 	bluezProfileMgrPath = dbus.ObjectPath("/org/bluez")
@@ -219,6 +259,7 @@ func connectBTNonBlocking(ctx context.Context, fd int, sa unix.Sockaddr) error {
 	if err := unix.SetNonblock(fd, true); err != nil {
 		return err
 	}
+	setBTSecurityLow(fd)
 	err := unix.Connect(fd, sa)
 	if err == nil {
 		return nil
@@ -285,6 +326,10 @@ func DialRFCOMMOnce(ctx context.Context, mac [6]byte, uuidBytes [16]byte) (net.C
 }
 
 func dialRFCOMMWithAttempts(ctx context.Context, mac [6]byte, uuidBytes [16]byte, attempts int) (net.Conn, error) {
+	releaseAgent, _ := AcquireAutoAcceptAgent()
+	if releaseAgent != nil {
+		defer releaseAgent()
+	}
 	ch, err := resolveRFCOMMChannel(ctx, mac, uuidBytes, attempts)
 	if err != nil {
 		return nil, fmt.Errorf("resolve RFCOMM channel for %s: %w", FormatMAC(mac), err)
@@ -459,6 +504,7 @@ func ListenRFCOMM(ctx context.Context, uuidStr string, onConn func(net.Conn)) (f
 		_ = conn.Close()
 		return nil, fmt.Errorf("register BlueZ RFCOMM profile: %w", call.Err)
 	}
+	releaseAgent, _ := AcquireAutoAcceptAgent()
 
 	var once sync.Once
 	doneCh := make(chan struct{})
@@ -468,6 +514,9 @@ func ListenRFCOMM(ctx context.Context, uuidStr string, onConn func(net.Conn)) (f
 			_ = mgr.Call(bluezProfileMgrIf+".UnregisterProfile", 0, profPath).Err
 			_ = conn.Export(nil, profPath, bluezProfileIf)
 			_ = conn.Close()
+			if releaseAgent != nil {
+				releaseAgent()
+			}
 		})
 	}
 	go func() {

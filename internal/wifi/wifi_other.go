@@ -8,6 +8,27 @@ import (
 	"net"
 )
 
+// CanHostHotspot reports whether this host supports SoftAP Wi-Fi hotspot mode.
+func CanHostHotspot() bool {
+	return false
+}
+
+// Supports5GHz reports whether the Wi-Fi hardware supports 5GHz bands.
+func Supports5GHz() bool {
+	return false
+}
+
+// DefaultGateway returns the IPv4 default gateway configured on ifaceName.
+func DefaultGateway(ifaceName string) string {
+	return ""
+}
+
+// StartHotspot starts a temporary SoftAP hotspot and returns its gateway IP,
+// interface name, and cleanup function.
+func StartHotspot(ctx context.Context, ssid, password string) (gateway string, ifaceName string, cleanup func(), err error) {
+	return "", "", nil, errors.New("Wi-Fi Hotspot hosting is only supported on Linux")
+}
+
 // ConnectTemporary is only implemented via NetworkManager on Linux.
 func ConnectTemporary(ctx context.Context, ssid, password string) (func(), string, error) {
 	return nil, "", errors.New("temporary Wi-Fi Direct/Hotspot upgrade is only supported on Linux")

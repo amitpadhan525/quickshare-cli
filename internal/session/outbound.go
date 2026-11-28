@@ -15,6 +15,7 @@ import (
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 	"github.com/amitpadhan525/quickshare-cli/internal/qr"
 	"github.com/amitpadhan525/quickshare-cli/internal/ukey2"
+	"github.com/amitpadhan525/quickshare-cli/internal/wifi"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -110,11 +111,21 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	connMode := connections.ConnectionRequestFrame_LEGACY
 	kaInterval := int32(keepAliveInterval / time.Millisecond)
 	kaTimeout := int32(30000)
-	supports5G := true
+	supports5G := wifi.Supports5GHz()
 	apFreq := int32(-1)
 	medMeta := &connections.MediumMetadata{
 		Supports_5Ghz: &supports5G,
 		ApFrequency:   &apFreq,
+	}
+	if req.AllowWifiUpgrade {
+		canHostAP := wifi.CanHostHotspot()
+		hsClient := true
+		wdClient := true
+		medMeta.MediumRole = &connections.MediumRole{
+			SupportWifiHotspotClient:     &hsClient,
+			SupportWifiHotspotHost:       &canHostAP,
+			SupportWifiDirectGroupClient: &wdClient,
+		}
 	}
 	if ip4 := localIPv4(conn); len(ip4) == 4 {
 		medMeta.IpAddress = ip4

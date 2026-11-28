@@ -217,6 +217,12 @@ message PayloadTransferFrame {
   optional ControlMessage control_message = 4;
 }
 
+message ServiceAddress {
+  // Either 4-byte IPv4 or 16-byte IPv6 address in network byte order.
+  optional bytes ip_address = 1;
+  optional int32 port = 2;
+}
+
 message BandwidthUpgradeNegotiationFrame {
   enum EventType {
     UNKNOWN_EVENT_TYPE = 0;
@@ -260,12 +266,15 @@ message BandwidthUpgradeNegotiationFrame {
       optional string gateway = 4 [default = "0.0.0.0"];
       // This field can be a band or frequency
       optional int32 frequency = 5 [default = -1];
+      // Ordered IPv6/IPv4 candidates replacing gateway/port on modern clients.
+      repeated ServiceAddress address_candidates = 6;
     }
 
     // Accompanies Medium.WIFI_LAN.
     message WifiLanSocket {
       optional bytes ip_address = 1;
       optional int32 wifi_port = 2;
+      repeated ServiceAddress address_candidates = 3;
     }
 
     // Accompanies Medium.BLUETOOTH.

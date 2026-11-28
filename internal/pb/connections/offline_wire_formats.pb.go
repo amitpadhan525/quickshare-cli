@@ -769,7 +769,7 @@ func (x *BandwidthUpgradeNegotiationFrame_EventType) UnmarshalJSON(b []byte) err
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_EventType.Descriptor instead.
 func (BandwidthUpgradeNegotiationFrame_EventType) EnumDescriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 0}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0}
 }
 
 // Should always match cs/symbol:location.nearby.proto.connections.Medium
@@ -861,7 +861,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_Medium) UnmarshalJSON(
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_UpgradePathInfo_Medium.Descriptor instead.
 func (BandwidthUpgradeNegotiationFrame_UpgradePathInfo_Medium) EnumDescriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 0, 0}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0, 0}
 }
 
 // Should always match cs/symbol:location.nearby.proto.connections.Medium
@@ -953,7 +953,7 @@ func (x *BandwidthUpgradeRetryFrame_Medium) UnmarshalJSON(b []byte) error {
 
 // Deprecated: Use BandwidthUpgradeRetryFrame_Medium.Descriptor instead.
 func (BandwidthUpgradeRetryFrame_Medium) EnumDescriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{7, 0}
 }
 
 type AutoResumeFrame_EventType int32
@@ -1012,7 +1012,7 @@ func (x *AutoResumeFrame_EventType) UnmarshalJSON(b []byte) error {
 
 // Deprecated: Use AutoResumeFrame_EventType.Descriptor instead.
 func (AutoResumeFrame_EventType) EnumDescriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{12, 0}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{13, 0}
 }
 
 type AutoReconnectFrame_EventType int32
@@ -1071,7 +1071,7 @@ func (x *AutoReconnectFrame_EventType) UnmarshalJSON(b []byte) error {
 
 // Deprecated: Use AutoReconnectFrame_EventType.Descriptor instead.
 func (AutoReconnectFrame_EventType) EnumDescriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{13, 0}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{14, 0}
 }
 
 type LocationStandard_Format int32
@@ -1135,7 +1135,7 @@ func (x *LocationStandard_Format) UnmarshalJSON(b []byte) error {
 
 // Deprecated: Use LocationStandard_Format.Descriptor instead.
 func (LocationStandard_Format) EnumDescriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{22, 0}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{23, 0}
 }
 
 type OsInfo_OsType int32
@@ -1203,7 +1203,7 @@ func (x *OsInfo_OsType) UnmarshalJSON(b []byte) error {
 
 // Deprecated: Use OsInfo_OsType.Descriptor instead.
 func (OsInfo_OsType) EnumDescriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{23, 0}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{24, 0}
 }
 
 type PresenceDevice_DeviceType int32
@@ -1274,7 +1274,7 @@ func (x *PresenceDevice_DeviceType) UnmarshalJSON(b []byte) error {
 
 // Deprecated: Use PresenceDevice_DeviceType.Descriptor instead.
 func (PresenceDevice_DeviceType) EnumDescriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{25, 0}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{26, 0}
 }
 
 type OfflineFrame struct {
@@ -1870,6 +1870,59 @@ func (x *PayloadTransferFrame) GetControlMessage() *PayloadTransferFrame_Control
 	return nil
 }
 
+type ServiceAddress struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Either 4-byte IPv4 or 16-byte IPv6 address in network byte order.
+	IpAddress     []byte `protobuf:"bytes,1,opt,name=ip_address,json=ipAddress" json:"ip_address,omitempty"`
+	Port          *int32 `protobuf:"varint,2,opt,name=port" json:"port,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServiceAddress) Reset() {
+	*x = ServiceAddress{}
+	mi := &file_offline_wire_formats_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServiceAddress) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServiceAddress) ProtoMessage() {}
+
+func (x *ServiceAddress) ProtoReflect() protoreflect.Message {
+	mi := &file_offline_wire_formats_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServiceAddress.ProtoReflect.Descriptor instead.
+func (*ServiceAddress) Descriptor() ([]byte, []int) {
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *ServiceAddress) GetIpAddress() []byte {
+	if x != nil {
+		return x.IpAddress
+	}
+	return nil
+}
+
+func (x *ServiceAddress) GetPort() int32 {
+	if x != nil && x.Port != nil {
+		return *x.Port
+	}
+	return 0
+}
+
 type BandwidthUpgradeNegotiationFrame struct {
 	state     protoimpl.MessageState                      `protogen:"open.v1"`
 	EventType *BandwidthUpgradeNegotiationFrame_EventType `protobuf:"varint,1,opt,name=event_type,json=eventType,enum=location.nearby.connections.BandwidthUpgradeNegotiationFrame_EventType" json:"event_type,omitempty"`
@@ -1884,7 +1937,7 @@ type BandwidthUpgradeNegotiationFrame struct {
 
 func (x *BandwidthUpgradeNegotiationFrame) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame{}
-	mi := &file_offline_wire_formats_proto_msgTypes[5]
+	mi := &file_offline_wire_formats_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1896,7 +1949,7 @@ func (x *BandwidthUpgradeNegotiationFrame) String() string {
 func (*BandwidthUpgradeNegotiationFrame) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[5]
+	mi := &file_offline_wire_formats_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1909,7 +1962,7 @@ func (x *BandwidthUpgradeNegotiationFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame) GetEventType() BandwidthUpgradeNegotiationFrame_EventType {
@@ -1961,7 +2014,7 @@ type BandwidthUpgradeRetryFrame struct {
 
 func (x *BandwidthUpgradeRetryFrame) Reset() {
 	*x = BandwidthUpgradeRetryFrame{}
-	mi := &file_offline_wire_formats_proto_msgTypes[6]
+	mi := &file_offline_wire_formats_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1973,7 +2026,7 @@ func (x *BandwidthUpgradeRetryFrame) String() string {
 func (*BandwidthUpgradeRetryFrame) ProtoMessage() {}
 
 func (x *BandwidthUpgradeRetryFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[6]
+	mi := &file_offline_wire_formats_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1986,7 +2039,7 @@ func (x *BandwidthUpgradeRetryFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BandwidthUpgradeRetryFrame.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeRetryFrame) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *BandwidthUpgradeRetryFrame) GetSupportedMedium() []BandwidthUpgradeRetryFrame_Medium {
@@ -2015,7 +2068,7 @@ type KeepAliveFrame struct {
 
 func (x *KeepAliveFrame) Reset() {
 	*x = KeepAliveFrame{}
-	mi := &file_offline_wire_formats_proto_msgTypes[7]
+	mi := &file_offline_wire_formats_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2027,7 +2080,7 @@ func (x *KeepAliveFrame) String() string {
 func (*KeepAliveFrame) ProtoMessage() {}
 
 func (x *KeepAliveFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[7]
+	mi := &file_offline_wire_formats_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2040,7 +2093,7 @@ func (x *KeepAliveFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeepAliveFrame.ProtoReflect.Descriptor instead.
 func (*KeepAliveFrame) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{7}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *KeepAliveFrame) GetAck() bool {
@@ -2074,7 +2127,7 @@ type DisconnectionFrame struct {
 
 func (x *DisconnectionFrame) Reset() {
 	*x = DisconnectionFrame{}
-	mi := &file_offline_wire_formats_proto_msgTypes[8]
+	mi := &file_offline_wire_formats_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2086,7 +2139,7 @@ func (x *DisconnectionFrame) String() string {
 func (*DisconnectionFrame) ProtoMessage() {}
 
 func (x *DisconnectionFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[8]
+	mi := &file_offline_wire_formats_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2099,7 +2152,7 @@ func (x *DisconnectionFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisconnectionFrame.ProtoReflect.Descriptor instead.
 func (*DisconnectionFrame) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{8}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *DisconnectionFrame) GetRequestSafeToDisconnect() bool {
@@ -2128,7 +2181,7 @@ type PairedKeyEncryptionFrame struct {
 
 func (x *PairedKeyEncryptionFrame) Reset() {
 	*x = PairedKeyEncryptionFrame{}
-	mi := &file_offline_wire_formats_proto_msgTypes[9]
+	mi := &file_offline_wire_formats_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2140,7 +2193,7 @@ func (x *PairedKeyEncryptionFrame) String() string {
 func (*PairedKeyEncryptionFrame) ProtoMessage() {}
 
 func (x *PairedKeyEncryptionFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[9]
+	mi := &file_offline_wire_formats_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2153,7 +2206,7 @@ func (x *PairedKeyEncryptionFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PairedKeyEncryptionFrame.ProtoReflect.Descriptor instead.
 func (*PairedKeyEncryptionFrame) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{9}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *PairedKeyEncryptionFrame) GetSignedData() []byte {
@@ -2176,7 +2229,7 @@ type AuthenticationMessageFrame struct {
 
 func (x *AuthenticationMessageFrame) Reset() {
 	*x = AuthenticationMessageFrame{}
-	mi := &file_offline_wire_formats_proto_msgTypes[10]
+	mi := &file_offline_wire_formats_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2188,7 +2241,7 @@ func (x *AuthenticationMessageFrame) String() string {
 func (*AuthenticationMessageFrame) ProtoMessage() {}
 
 func (x *AuthenticationMessageFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[10]
+	mi := &file_offline_wire_formats_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2201,7 +2254,7 @@ func (x *AuthenticationMessageFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthenticationMessageFrame.ProtoReflect.Descriptor instead.
 func (*AuthenticationMessageFrame) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{10}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *AuthenticationMessageFrame) GetAuthMessage() []byte {
@@ -2223,7 +2276,7 @@ type AuthenticationResultFrame struct {
 
 func (x *AuthenticationResultFrame) Reset() {
 	*x = AuthenticationResultFrame{}
-	mi := &file_offline_wire_formats_proto_msgTypes[11]
+	mi := &file_offline_wire_formats_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2235,7 +2288,7 @@ func (x *AuthenticationResultFrame) String() string {
 func (*AuthenticationResultFrame) ProtoMessage() {}
 
 func (x *AuthenticationResultFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[11]
+	mi := &file_offline_wire_formats_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2248,7 +2301,7 @@ func (x *AuthenticationResultFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuthenticationResultFrame.ProtoReflect.Descriptor instead.
 func (*AuthenticationResultFrame) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{11}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *AuthenticationResultFrame) GetResult() int32 {
@@ -2270,7 +2323,7 @@ type AutoResumeFrame struct {
 
 func (x *AutoResumeFrame) Reset() {
 	*x = AutoResumeFrame{}
-	mi := &file_offline_wire_formats_proto_msgTypes[12]
+	mi := &file_offline_wire_formats_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2282,7 +2335,7 @@ func (x *AutoResumeFrame) String() string {
 func (*AutoResumeFrame) ProtoMessage() {}
 
 func (x *AutoResumeFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[12]
+	mi := &file_offline_wire_formats_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2295,7 +2348,7 @@ func (x *AutoResumeFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutoResumeFrame.ProtoReflect.Descriptor instead.
 func (*AutoResumeFrame) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{12}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *AutoResumeFrame) GetEventType() AutoResumeFrame_EventType {
@@ -2337,7 +2390,7 @@ type AutoReconnectFrame struct {
 
 func (x *AutoReconnectFrame) Reset() {
 	*x = AutoReconnectFrame{}
-	mi := &file_offline_wire_formats_proto_msgTypes[13]
+	mi := &file_offline_wire_formats_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2349,7 +2402,7 @@ func (x *AutoReconnectFrame) String() string {
 func (*AutoReconnectFrame) ProtoMessage() {}
 
 func (x *AutoReconnectFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[13]
+	mi := &file_offline_wire_formats_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2362,7 +2415,7 @@ func (x *AutoReconnectFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AutoReconnectFrame.ProtoReflect.Descriptor instead.
 func (*AutoReconnectFrame) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{13}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *AutoReconnectFrame) GetEndpointId() string {
@@ -2425,7 +2478,7 @@ const (
 
 func (x *MediumMetadata) Reset() {
 	*x = MediumMetadata{}
-	mi := &file_offline_wire_formats_proto_msgTypes[14]
+	mi := &file_offline_wire_formats_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2437,7 +2490,7 @@ func (x *MediumMetadata) String() string {
 func (*MediumMetadata) ProtoMessage() {}
 
 func (x *MediumMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[14]
+	mi := &file_offline_wire_formats_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2450,7 +2503,7 @@ func (x *MediumMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MediumMetadata.ProtoReflect.Descriptor instead.
 func (*MediumMetadata) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{14}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *MediumMetadata) GetSupports_5Ghz() bool {
@@ -2547,7 +2600,7 @@ type AvailableChannels struct {
 
 func (x *AvailableChannels) Reset() {
 	*x = AvailableChannels{}
-	mi := &file_offline_wire_formats_proto_msgTypes[15]
+	mi := &file_offline_wire_formats_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2559,7 +2612,7 @@ func (x *AvailableChannels) String() string {
 func (*AvailableChannels) ProtoMessage() {}
 
 func (x *AvailableChannels) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[15]
+	mi := &file_offline_wire_formats_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2572,7 +2625,7 @@ func (x *AvailableChannels) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AvailableChannels.ProtoReflect.Descriptor instead.
 func (*AvailableChannels) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{15}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *AvailableChannels) GetChannels() []int32 {
@@ -2592,7 +2645,7 @@ type WifiDirectCliUsableChannels struct {
 
 func (x *WifiDirectCliUsableChannels) Reset() {
 	*x = WifiDirectCliUsableChannels{}
-	mi := &file_offline_wire_formats_proto_msgTypes[16]
+	mi := &file_offline_wire_formats_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2604,7 +2657,7 @@ func (x *WifiDirectCliUsableChannels) String() string {
 func (*WifiDirectCliUsableChannels) ProtoMessage() {}
 
 func (x *WifiDirectCliUsableChannels) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[16]
+	mi := &file_offline_wire_formats_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2617,7 +2670,7 @@ func (x *WifiDirectCliUsableChannels) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WifiDirectCliUsableChannels.ProtoReflect.Descriptor instead.
 func (*WifiDirectCliUsableChannels) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{16}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *WifiDirectCliUsableChannels) GetChannels() []int32 {
@@ -2637,7 +2690,7 @@ type WifiLanUsableChannels struct {
 
 func (x *WifiLanUsableChannels) Reset() {
 	*x = WifiLanUsableChannels{}
-	mi := &file_offline_wire_formats_proto_msgTypes[17]
+	mi := &file_offline_wire_formats_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2649,7 +2702,7 @@ func (x *WifiLanUsableChannels) String() string {
 func (*WifiLanUsableChannels) ProtoMessage() {}
 
 func (x *WifiLanUsableChannels) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[17]
+	mi := &file_offline_wire_formats_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2662,7 +2715,7 @@ func (x *WifiLanUsableChannels) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WifiLanUsableChannels.ProtoReflect.Descriptor instead.
 func (*WifiLanUsableChannels) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{17}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *WifiLanUsableChannels) GetChannels() []int32 {
@@ -2682,7 +2735,7 @@ type WifiAwareUsableChannels struct {
 
 func (x *WifiAwareUsableChannels) Reset() {
 	*x = WifiAwareUsableChannels{}
-	mi := &file_offline_wire_formats_proto_msgTypes[18]
+	mi := &file_offline_wire_formats_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2694,7 +2747,7 @@ func (x *WifiAwareUsableChannels) String() string {
 func (*WifiAwareUsableChannels) ProtoMessage() {}
 
 func (x *WifiAwareUsableChannels) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[18]
+	mi := &file_offline_wire_formats_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2707,7 +2760,7 @@ func (x *WifiAwareUsableChannels) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WifiAwareUsableChannels.ProtoReflect.Descriptor instead.
 func (*WifiAwareUsableChannels) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{18}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *WifiAwareUsableChannels) GetChannels() []int32 {
@@ -2727,7 +2780,7 @@ type WifiHotspotStaUsableChannels struct {
 
 func (x *WifiHotspotStaUsableChannels) Reset() {
 	*x = WifiHotspotStaUsableChannels{}
-	mi := &file_offline_wire_formats_proto_msgTypes[19]
+	mi := &file_offline_wire_formats_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2739,7 +2792,7 @@ func (x *WifiHotspotStaUsableChannels) String() string {
 func (*WifiHotspotStaUsableChannels) ProtoMessage() {}
 
 func (x *WifiHotspotStaUsableChannels) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[19]
+	mi := &file_offline_wire_formats_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2752,7 +2805,7 @@ func (x *WifiHotspotStaUsableChannels) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WifiHotspotStaUsableChannels.ProtoReflect.Descriptor instead.
 func (*WifiHotspotStaUsableChannels) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{19}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *WifiHotspotStaUsableChannels) GetChannels() []int32 {
@@ -2779,7 +2832,7 @@ type MediumRole struct {
 
 func (x *MediumRole) Reset() {
 	*x = MediumRole{}
-	mi := &file_offline_wire_formats_proto_msgTypes[20]
+	mi := &file_offline_wire_formats_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2791,7 +2844,7 @@ func (x *MediumRole) String() string {
 func (*MediumRole) ProtoMessage() {}
 
 func (x *MediumRole) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[20]
+	mi := &file_offline_wire_formats_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2804,7 +2857,7 @@ func (x *MediumRole) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MediumRole.ProtoReflect.Descriptor instead.
 func (*MediumRole) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{20}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *MediumRole) GetSupportWifiDirectGroupOwner() bool {
@@ -2876,7 +2929,7 @@ type LocationHint struct {
 
 func (x *LocationHint) Reset() {
 	*x = LocationHint{}
-	mi := &file_offline_wire_formats_proto_msgTypes[21]
+	mi := &file_offline_wire_formats_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2888,7 +2941,7 @@ func (x *LocationHint) String() string {
 func (*LocationHint) ProtoMessage() {}
 
 func (x *LocationHint) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[21]
+	mi := &file_offline_wire_formats_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2901,7 +2954,7 @@ func (x *LocationHint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocationHint.ProtoReflect.Descriptor instead.
 func (*LocationHint) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{21}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *LocationHint) GetLocation() string {
@@ -2926,7 +2979,7 @@ type LocationStandard struct {
 
 func (x *LocationStandard) Reset() {
 	*x = LocationStandard{}
-	mi := &file_offline_wire_formats_proto_msgTypes[22]
+	mi := &file_offline_wire_formats_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2938,7 +2991,7 @@ func (x *LocationStandard) String() string {
 func (*LocationStandard) ProtoMessage() {}
 
 func (x *LocationStandard) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[22]
+	mi := &file_offline_wire_formats_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2951,7 +3004,7 @@ func (x *LocationStandard) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LocationStandard.ProtoReflect.Descriptor instead.
 func (*LocationStandard) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{22}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{23}
 }
 
 // Device capability for OS information.
@@ -2964,7 +3017,7 @@ type OsInfo struct {
 
 func (x *OsInfo) Reset() {
 	*x = OsInfo{}
-	mi := &file_offline_wire_formats_proto_msgTypes[23]
+	mi := &file_offline_wire_formats_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2976,7 +3029,7 @@ func (x *OsInfo) String() string {
 func (*OsInfo) ProtoMessage() {}
 
 func (x *OsInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[23]
+	mi := &file_offline_wire_formats_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2989,7 +3042,7 @@ func (x *OsInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OsInfo.ProtoReflect.Descriptor instead.
 func (*OsInfo) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{23}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *OsInfo) GetType() OsInfo_OsType {
@@ -3011,7 +3064,7 @@ type ConnectionsDevice struct {
 
 func (x *ConnectionsDevice) Reset() {
 	*x = ConnectionsDevice{}
-	mi := &file_offline_wire_formats_proto_msgTypes[24]
+	mi := &file_offline_wire_formats_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3023,7 +3076,7 @@ func (x *ConnectionsDevice) String() string {
 func (*ConnectionsDevice) ProtoMessage() {}
 
 func (x *ConnectionsDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[24]
+	mi := &file_offline_wire_formats_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3036,7 +3089,7 @@ func (x *ConnectionsDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConnectionsDevice.ProtoReflect.Descriptor instead.
 func (*ConnectionsDevice) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{24}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *ConnectionsDevice) GetEndpointId() string {
@@ -3085,7 +3138,7 @@ type PresenceDevice struct {
 
 func (x *PresenceDevice) Reset() {
 	*x = PresenceDevice{}
-	mi := &file_offline_wire_formats_proto_msgTypes[25]
+	mi := &file_offline_wire_formats_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3097,7 +3150,7 @@ func (x *PresenceDevice) String() string {
 func (*PresenceDevice) ProtoMessage() {}
 
 func (x *PresenceDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[25]
+	mi := &file_offline_wire_formats_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3110,7 +3163,7 @@ func (x *PresenceDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PresenceDevice.ProtoReflect.Descriptor instead.
 func (*PresenceDevice) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{25}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *PresenceDevice) GetEndpointId() string {
@@ -3199,7 +3252,7 @@ type PayloadTransferFrame_PayloadHeader struct {
 
 func (x *PayloadTransferFrame_PayloadHeader) Reset() {
 	*x = PayloadTransferFrame_PayloadHeader{}
-	mi := &file_offline_wire_formats_proto_msgTypes[26]
+	mi := &file_offline_wire_formats_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3211,7 +3264,7 @@ func (x *PayloadTransferFrame_PayloadHeader) String() string {
 func (*PayloadTransferFrame_PayloadHeader) ProtoMessage() {}
 
 func (x *PayloadTransferFrame_PayloadHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[26]
+	mi := &file_offline_wire_formats_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3289,7 +3342,7 @@ type PayloadTransferFrame_PayloadChunk struct {
 
 func (x *PayloadTransferFrame_PayloadChunk) Reset() {
 	*x = PayloadTransferFrame_PayloadChunk{}
-	mi := &file_offline_wire_formats_proto_msgTypes[27]
+	mi := &file_offline_wire_formats_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3301,7 +3354,7 @@ func (x *PayloadTransferFrame_PayloadChunk) String() string {
 func (*PayloadTransferFrame_PayloadChunk) ProtoMessage() {}
 
 func (x *PayloadTransferFrame_PayloadChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[27]
+	mi := &file_offline_wire_formats_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3356,7 +3409,7 @@ type PayloadTransferFrame_ControlMessage struct {
 
 func (x *PayloadTransferFrame_ControlMessage) Reset() {
 	*x = PayloadTransferFrame_ControlMessage{}
-	mi := &file_offline_wire_formats_proto_msgTypes[28]
+	mi := &file_offline_wire_formats_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3368,7 +3421,7 @@ func (x *PayloadTransferFrame_ControlMessage) String() string {
 func (*PayloadTransferFrame_ControlMessage) ProtoMessage() {}
 
 func (x *PayloadTransferFrame_ControlMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[28]
+	mi := &file_offline_wire_formats_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3421,7 +3474,7 @@ type BandwidthUpgradeNegotiationFrame_UpgradePathInfo struct {
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_UpgradePathInfo{}
-	mi := &file_offline_wire_formats_proto_msgTypes[29]
+	mi := &file_offline_wire_formats_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3433,7 +3486,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo) String() string {
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[29]
+	mi := &file_offline_wire_formats_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3446,7 +3499,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo) ProtoReflect() protor
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_UpgradePathInfo.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 0}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo) GetMedium() BandwidthUpgradeNegotiationFrame_UpgradePathInfo_Medium {
@@ -3536,7 +3589,7 @@ type BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel struct {
 
 func (x *BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel{}
-	mi := &file_offline_wire_formats_proto_msgTypes[30]
+	mi := &file_offline_wire_formats_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3548,7 +3601,7 @@ func (x *BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel) String() stri
 func (*BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[30]
+	mi := &file_offline_wire_formats_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3561,7 +3614,7 @@ func (x *BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel) ProtoReflect(
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 1}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 1}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel) GetStaFrequency() int32 {
@@ -3583,7 +3636,7 @@ type BandwidthUpgradeNegotiationFrame_ClientIntroduction struct {
 
 func (x *BandwidthUpgradeNegotiationFrame_ClientIntroduction) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_ClientIntroduction{}
-	mi := &file_offline_wire_formats_proto_msgTypes[31]
+	mi := &file_offline_wire_formats_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3595,7 +3648,7 @@ func (x *BandwidthUpgradeNegotiationFrame_ClientIntroduction) String() string {
 func (*BandwidthUpgradeNegotiationFrame_ClientIntroduction) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_ClientIntroduction) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[31]
+	mi := &file_offline_wire_formats_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3608,7 +3661,7 @@ func (x *BandwidthUpgradeNegotiationFrame_ClientIntroduction) ProtoReflect() pro
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_ClientIntroduction.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_ClientIntroduction) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 2}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 2}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_ClientIntroduction) GetEndpointId() string {
@@ -3641,7 +3694,7 @@ type BandwidthUpgradeNegotiationFrame_ClientIntroductionAck struct {
 
 func (x *BandwidthUpgradeNegotiationFrame_ClientIntroductionAck) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_ClientIntroductionAck{}
-	mi := &file_offline_wire_formats_proto_msgTypes[32]
+	mi := &file_offline_wire_formats_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3653,7 +3706,7 @@ func (x *BandwidthUpgradeNegotiationFrame_ClientIntroductionAck) String() string
 func (*BandwidthUpgradeNegotiationFrame_ClientIntroductionAck) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_ClientIntroductionAck) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[32]
+	mi := &file_offline_wire_formats_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3666,7 +3719,7 @@ func (x *BandwidthUpgradeNegotiationFrame_ClientIntroductionAck) ProtoReflect() 
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_ClientIntroductionAck.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_ClientIntroductionAck) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 3}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 3}
 }
 
 // Accompanies Medium.WIFI_HOTSPOT.
@@ -3677,9 +3730,11 @@ type BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials str
 	Port     *int32                 `protobuf:"varint,3,opt,name=port" json:"port,omitempty"`
 	Gateway  *string                `protobuf:"bytes,4,opt,name=gateway,def=0.0.0.0" json:"gateway,omitempty"`
 	// This field can be a band or frequency
-	Frequency     *int32 `protobuf:"varint,5,opt,name=frequency,def=-1" json:"frequency,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Frequency *int32 `protobuf:"varint,5,opt,name=frequency,def=-1" json:"frequency,omitempty"`
+	// Ordered IPv6/IPv4 candidates replacing gateway/port on modern clients.
+	AddressCandidates []*ServiceAddress `protobuf:"bytes,6,rep,name=address_candidates,json=addressCandidates" json:"address_candidates,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 // Default values for BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials fields.
@@ -3690,7 +3745,7 @@ const (
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials{}
-	mi := &file_offline_wire_formats_proto_msgTypes[33]
+	mi := &file_offline_wire_formats_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3702,7 +3757,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[33]
+	mi := &file_offline_wire_formats_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3715,7 +3770,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 0, 0}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0, 0}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials) GetSsid() string {
@@ -3753,18 +3808,26 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials
 	return Default_BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials_Frequency
 }
 
+func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials) GetAddressCandidates() []*ServiceAddress {
+	if x != nil {
+		return x.AddressCandidates
+	}
+	return nil
+}
+
 // Accompanies Medium.WIFI_LAN.
 type BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	IpAddress     []byte                 `protobuf:"bytes,1,opt,name=ip_address,json=ipAddress" json:"ip_address,omitempty"`
-	WifiPort      *int32                 `protobuf:"varint,2,opt,name=wifi_port,json=wifiPort" json:"wifi_port,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	IpAddress         []byte                 `protobuf:"bytes,1,opt,name=ip_address,json=ipAddress" json:"ip_address,omitempty"`
+	WifiPort          *int32                 `protobuf:"varint,2,opt,name=wifi_port,json=wifiPort" json:"wifi_port,omitempty"`
+	AddressCandidates []*ServiceAddress      `protobuf:"bytes,3,rep,name=address_candidates,json=addressCandidates" json:"address_candidates,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket{}
-	mi := &file_offline_wire_formats_proto_msgTypes[34]
+	mi := &file_offline_wire_formats_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3776,7 +3839,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket) String(
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[34]
+	mi := &file_offline_wire_formats_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3789,7 +3852,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket) ProtoRe
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 0, 1}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0, 1}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket) GetIpAddress() []byte {
@@ -3806,6 +3869,13 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket) GetWifi
 	return 0
 }
 
+func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket) GetAddressCandidates() []*ServiceAddress {
+	if x != nil {
+		return x.AddressCandidates
+	}
+	return nil
+}
+
 // Accompanies Medium.BLUETOOTH.
 type BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -3817,7 +3887,7 @@ type BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials struc
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials{}
-	mi := &file_offline_wire_formats_proto_msgTypes[35]
+	mi := &file_offline_wire_formats_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3829,7 +3899,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials) 
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[35]
+	mi := &file_offline_wire_formats_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3842,7 +3912,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials) 
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 0, 2}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0, 2}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials) GetServiceName() string {
@@ -3871,7 +3941,7 @@ type BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials struc
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials{}
-	mi := &file_offline_wire_formats_proto_msgTypes[36]
+	mi := &file_offline_wire_formats_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3883,7 +3953,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials) 
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[36]
+	mi := &file_offline_wire_formats_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3896,7 +3966,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials) 
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 0, 3}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0, 3}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials) GetServiceId() string {
@@ -3943,7 +4013,7 @@ const (
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials{}
-	mi := &file_offline_wire_formats_proto_msgTypes[37]
+	mi := &file_offline_wire_formats_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3955,7 +4025,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials)
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[37]
+	mi := &file_offline_wire_formats_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3968,7 +4038,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials)
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 0, 4}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0, 4}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials) GetSsid() string {
@@ -4024,7 +4094,7 @@ type BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials struct {
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials{}
-	mi := &file_offline_wire_formats_proto_msgTypes[38]
+	mi := &file_offline_wire_formats_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4036,7 +4106,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials) Str
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[38]
+	mi := &file_offline_wire_formats_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4049,7 +4119,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials) Pro
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 0, 5}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0, 5}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials) GetPeerId() string {
@@ -4078,7 +4148,7 @@ type BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials struct {
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials{}
-	mi := &file_offline_wire_formats_proto_msgTypes[39]
+	mi := &file_offline_wire_formats_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4090,7 +4160,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials) Strin
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[39]
+	mi := &file_offline_wire_formats_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4103,7 +4173,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials) Proto
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 0, 6}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0, 6}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials) GetServiceName() string {
@@ -4138,7 +4208,7 @@ type BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest struct 
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest) Reset() {
 	*x = BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest{}
-	mi := &file_offline_wire_formats_proto_msgTypes[40]
+	mi := &file_offline_wire_formats_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4150,7 +4220,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest) St
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest) ProtoMessage() {}
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_offline_wire_formats_proto_msgTypes[40]
+	mi := &file_offline_wire_formats_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4163,7 +4233,7 @@ func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest) Pr
 
 // Deprecated: Use BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest.ProtoReflect.Descriptor instead.
 func (*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest) Descriptor() ([]byte, []int) {
-	return file_offline_wire_formats_proto_rawDescGZIP(), []int{5, 0, 7}
+	return file_offline_wire_formats_proto_rawDescGZIP(), []int{6, 0, 7}
 }
 
 func (x *BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest) GetMediums() []BandwidthUpgradeNegotiationFrame_UpgradePathInfo_Medium {
@@ -4325,14 +4395,18 @@ const file_offline_wire_formats_proto_rawDesc = "" +
 	"\x13UNKNOWN_PACKET_TYPE\x10\x00\x12\b\n" +
 	"\x04DATA\x10\x01\x12\v\n" +
 	"\aCONTROL\x10\x02\x12\x0f\n" +
-	"\vPAYLOAD_ACK\x10\x03\"\xf4\x1e\n" +
+	"\vPAYLOAD_ACK\x10\x03\"C\n" +
+	"\x0eServiceAddress\x12\x1d\n" +
+	"\n" +
+	"ip_address\x18\x01 \x01(\fR\tipAddress\x12\x12\n" +
+	"\x04port\x18\x02 \x01(\x05R\x04port\"\xad \n" +
 	" BandwidthUpgradeNegotiationFrame\x12f\n" +
 	"\n" +
 	"event_type\x18\x01 \x01(\x0e2G.location.nearby.connections.BandwidthUpgradeNegotiationFrame.EventTypeR\teventType\x12y\n" +
 	"\x11upgrade_path_info\x18\x02 \x01(\v2M.location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfoR\x0fupgradePathInfo\x12\x81\x01\n" +
 	"\x13client_introduction\x18\x03 \x01(\v2P.location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroductionR\x12clientIntroduction\x12\x8b\x01\n" +
 	"\x17client_introduction_ack\x18\x04 \x01(\v2S.location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroductionAckR\x15clientIntroductionAck\x12\x93\x01\n" +
-	"\x1bsafe_to_close_prior_channel\x18\x05 \x01(\v2U.location.nearby.connections.BandwidthUpgradeNegotiationFrame.SafeToClosePriorChannelR\x17safeToClosePriorChannel\x1a\xdc\x15\n" +
+	"\x1bsafe_to_close_prior_channel\x18\x05 \x01(\v2U.location.nearby.connections.BandwidthUpgradeNegotiationFrame.SafeToClosePriorChannelR\x17safeToClosePriorChannel\x1a\x95\x17\n" +
 	"\x0fUpgradePathInfo\x12l\n" +
 	"\x06medium\x18\x01 \x01(\x0e2T.location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.MediumR\x06medium\x12\x9e\x01\n" +
 	"\x18wifi_hotspot_credentials\x18\x02 \x01(\v2d.location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentialsR\x16wifiHotspotCredentials\x12\x83\x01\n" +
@@ -4345,17 +4419,19 @@ const file_offline_wire_formats_proto_rawDesc = "" +
 	"\x1dsupports_disabling_encryption\x18\a \x01(\bR\x1bsupportsDisablingEncryption\x12G\n" +
 	" supports_client_introduction_ack\x18\t \x01(\bR\x1dsupportsClientIntroductionAck\x12\x92\x01\n" +
 	"\x14upgrade_path_request\x18\n" +
-	" \x01(\v2`.location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequestR\x12upgradePathRequest\x1a\xa1\x01\n" +
+	" \x01(\v2`.location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequestR\x12upgradePathRequest\x1a\xfd\x01\n" +
 	"\x16WifiHotspotCredentials\x12\x12\n" +
 	"\x04ssid\x18\x01 \x01(\tR\x04ssid\x12\x1a\n" +
 	"\bpassword\x18\x02 \x01(\tR\bpassword\x12\x12\n" +
 	"\x04port\x18\x03 \x01(\x05R\x04port\x12!\n" +
 	"\agateway\x18\x04 \x01(\t:\a0.0.0.0R\agateway\x12 \n" +
-	"\tfrequency\x18\x05 \x01(\x05:\x02-1R\tfrequency\x1aK\n" +
+	"\tfrequency\x18\x05 \x01(\x05:\x02-1R\tfrequency\x12Z\n" +
+	"\x12address_candidates\x18\x06 \x03(\v2+.location.nearby.connections.ServiceAddressR\x11addressCandidates\x1a\xa7\x01\n" +
 	"\rWifiLanSocket\x12\x1d\n" +
 	"\n" +
 	"ip_address\x18\x01 \x01(\fR\tipAddress\x12\x1b\n" +
-	"\twifi_port\x18\x02 \x01(\x05R\bwifiPort\x1aZ\n" +
+	"\twifi_port\x18\x02 \x01(\x05R\bwifiPort\x12Z\n" +
+	"\x12address_candidates\x18\x03 \x03(\v2+.location.nearby.connections.ServiceAddressR\x11addressCandidates\x1aZ\n" +
 	"\x14BluetoothCredentials\x12!\n" +
 	"\fservice_name\x18\x01 \x01(\tR\vserviceName\x12\x1f\n" +
 	"\vmac_address\x18\x02 \x01(\tR\n" +
@@ -4571,7 +4647,7 @@ func file_offline_wire_formats_proto_rawDescGZIP() []byte {
 }
 
 var file_offline_wire_formats_proto_enumTypes = make([]protoimpl.EnumInfo, 18)
-var file_offline_wire_formats_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
+var file_offline_wire_formats_proto_msgTypes = make([]protoimpl.MessageInfo, 42)
 var file_offline_wire_formats_proto_goTypes = []any{
 	(EndpointType)(0),                                                // 0: location.nearby.connections.EndpointType
 	(OfflineFrame_Version)(0),                                        // 1: location.nearby.connections.OfflineFrame.Version
@@ -4596,42 +4672,43 @@ var file_offline_wire_formats_proto_goTypes = []any{
 	(*ConnectionRequestFrame)(nil),                                   // 20: location.nearby.connections.ConnectionRequestFrame
 	(*ConnectionResponseFrame)(nil),                                  // 21: location.nearby.connections.ConnectionResponseFrame
 	(*PayloadTransferFrame)(nil),                                     // 22: location.nearby.connections.PayloadTransferFrame
-	(*BandwidthUpgradeNegotiationFrame)(nil),                         // 23: location.nearby.connections.BandwidthUpgradeNegotiationFrame
-	(*BandwidthUpgradeRetryFrame)(nil),                               // 24: location.nearby.connections.BandwidthUpgradeRetryFrame
-	(*KeepAliveFrame)(nil),                                           // 25: location.nearby.connections.KeepAliveFrame
-	(*DisconnectionFrame)(nil),                                       // 26: location.nearby.connections.DisconnectionFrame
-	(*PairedKeyEncryptionFrame)(nil),                                 // 27: location.nearby.connections.PairedKeyEncryptionFrame
-	(*AuthenticationMessageFrame)(nil),                               // 28: location.nearby.connections.AuthenticationMessageFrame
-	(*AuthenticationResultFrame)(nil),                                // 29: location.nearby.connections.AuthenticationResultFrame
-	(*AutoResumeFrame)(nil),                                          // 30: location.nearby.connections.AutoResumeFrame
-	(*AutoReconnectFrame)(nil),                                       // 31: location.nearby.connections.AutoReconnectFrame
-	(*MediumMetadata)(nil),                                           // 32: location.nearby.connections.MediumMetadata
-	(*AvailableChannels)(nil),                                        // 33: location.nearby.connections.AvailableChannels
-	(*WifiDirectCliUsableChannels)(nil),                              // 34: location.nearby.connections.WifiDirectCliUsableChannels
-	(*WifiLanUsableChannels)(nil),                                    // 35: location.nearby.connections.WifiLanUsableChannels
-	(*WifiAwareUsableChannels)(nil),                                  // 36: location.nearby.connections.WifiAwareUsableChannels
-	(*WifiHotspotStaUsableChannels)(nil),                             // 37: location.nearby.connections.WifiHotspotStaUsableChannels
-	(*MediumRole)(nil),                                               // 38: location.nearby.connections.MediumRole
-	(*LocationHint)(nil),                                             // 39: location.nearby.connections.LocationHint
-	(*LocationStandard)(nil),                                         // 40: location.nearby.connections.LocationStandard
-	(*OsInfo)(nil),                                                   // 41: location.nearby.connections.OsInfo
-	(*ConnectionsDevice)(nil),                                        // 42: location.nearby.connections.ConnectionsDevice
-	(*PresenceDevice)(nil),                                           // 43: location.nearby.connections.PresenceDevice
-	(*PayloadTransferFrame_PayloadHeader)(nil),                       // 44: location.nearby.connections.PayloadTransferFrame.PayloadHeader
-	(*PayloadTransferFrame_PayloadChunk)(nil),                        // 45: location.nearby.connections.PayloadTransferFrame.PayloadChunk
-	(*PayloadTransferFrame_ControlMessage)(nil),                      // 46: location.nearby.connections.PayloadTransferFrame.ControlMessage
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo)(nil),         // 47: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo
-	(*BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel)(nil), // 48: location.nearby.connections.BandwidthUpgradeNegotiationFrame.SafeToClosePriorChannel
-	(*BandwidthUpgradeNegotiationFrame_ClientIntroduction)(nil),      // 49: location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroduction
-	(*BandwidthUpgradeNegotiationFrame_ClientIntroductionAck)(nil),   // 50: location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroductionAck
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials)(nil), // 51: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket)(nil),          // 52: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiLanSocket
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials)(nil),   // 53: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.BluetoothCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials)(nil),   // 54: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiAwareCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials)(nil),  // 55: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiDirectCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials)(nil),      // 56: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials)(nil),        // 57: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.AwdlCredentials
-	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest)(nil),     // 58: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest
+	(*ServiceAddress)(nil),                                           // 23: location.nearby.connections.ServiceAddress
+	(*BandwidthUpgradeNegotiationFrame)(nil),                         // 24: location.nearby.connections.BandwidthUpgradeNegotiationFrame
+	(*BandwidthUpgradeRetryFrame)(nil),                               // 25: location.nearby.connections.BandwidthUpgradeRetryFrame
+	(*KeepAliveFrame)(nil),                                           // 26: location.nearby.connections.KeepAliveFrame
+	(*DisconnectionFrame)(nil),                                       // 27: location.nearby.connections.DisconnectionFrame
+	(*PairedKeyEncryptionFrame)(nil),                                 // 28: location.nearby.connections.PairedKeyEncryptionFrame
+	(*AuthenticationMessageFrame)(nil),                               // 29: location.nearby.connections.AuthenticationMessageFrame
+	(*AuthenticationResultFrame)(nil),                                // 30: location.nearby.connections.AuthenticationResultFrame
+	(*AutoResumeFrame)(nil),                                          // 31: location.nearby.connections.AutoResumeFrame
+	(*AutoReconnectFrame)(nil),                                       // 32: location.nearby.connections.AutoReconnectFrame
+	(*MediumMetadata)(nil),                                           // 33: location.nearby.connections.MediumMetadata
+	(*AvailableChannels)(nil),                                        // 34: location.nearby.connections.AvailableChannels
+	(*WifiDirectCliUsableChannels)(nil),                              // 35: location.nearby.connections.WifiDirectCliUsableChannels
+	(*WifiLanUsableChannels)(nil),                                    // 36: location.nearby.connections.WifiLanUsableChannels
+	(*WifiAwareUsableChannels)(nil),                                  // 37: location.nearby.connections.WifiAwareUsableChannels
+	(*WifiHotspotStaUsableChannels)(nil),                             // 38: location.nearby.connections.WifiHotspotStaUsableChannels
+	(*MediumRole)(nil),                                               // 39: location.nearby.connections.MediumRole
+	(*LocationHint)(nil),                                             // 40: location.nearby.connections.LocationHint
+	(*LocationStandard)(nil),                                         // 41: location.nearby.connections.LocationStandard
+	(*OsInfo)(nil),                                                   // 42: location.nearby.connections.OsInfo
+	(*ConnectionsDevice)(nil),                                        // 43: location.nearby.connections.ConnectionsDevice
+	(*PresenceDevice)(nil),                                           // 44: location.nearby.connections.PresenceDevice
+	(*PayloadTransferFrame_PayloadHeader)(nil),                       // 45: location.nearby.connections.PayloadTransferFrame.PayloadHeader
+	(*PayloadTransferFrame_PayloadChunk)(nil),                        // 46: location.nearby.connections.PayloadTransferFrame.PayloadChunk
+	(*PayloadTransferFrame_ControlMessage)(nil),                      // 47: location.nearby.connections.PayloadTransferFrame.ControlMessage
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo)(nil),         // 48: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo
+	(*BandwidthUpgradeNegotiationFrame_SafeToClosePriorChannel)(nil), // 49: location.nearby.connections.BandwidthUpgradeNegotiationFrame.SafeToClosePriorChannel
+	(*BandwidthUpgradeNegotiationFrame_ClientIntroduction)(nil),      // 50: location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroduction
+	(*BandwidthUpgradeNegotiationFrame_ClientIntroductionAck)(nil),   // 51: location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroductionAck
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials)(nil), // 52: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiLanSocket)(nil),          // 53: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiLanSocket
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_BluetoothCredentials)(nil),   // 54: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.BluetoothCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiAwareCredentials)(nil),   // 55: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiAwareCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiDirectCredentials)(nil),  // 56: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiDirectCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WebRtcCredentials)(nil),      // 57: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_AwdlCredentials)(nil),        // 58: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.AwdlCredentials
+	(*BandwidthUpgradeNegotiationFrame_UpgradePathInfo_UpgradePathRequest)(nil),     // 59: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest
 }
 var file_offline_wire_formats_proto_depIdxs = []int32{
 	1,  // 0: location.nearby.connections.OfflineFrame.version:type_name -> location.nearby.connections.OfflineFrame.Version
@@ -4640,42 +4717,42 @@ var file_offline_wire_formats_proto_depIdxs = []int32{
 	20, // 3: location.nearby.connections.V1Frame.connection_request:type_name -> location.nearby.connections.ConnectionRequestFrame
 	21, // 4: location.nearby.connections.V1Frame.connection_response:type_name -> location.nearby.connections.ConnectionResponseFrame
 	22, // 5: location.nearby.connections.V1Frame.payload_transfer:type_name -> location.nearby.connections.PayloadTransferFrame
-	23, // 6: location.nearby.connections.V1Frame.bandwidth_upgrade_negotiation:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame
-	25, // 7: location.nearby.connections.V1Frame.keep_alive:type_name -> location.nearby.connections.KeepAliveFrame
-	26, // 8: location.nearby.connections.V1Frame.disconnection:type_name -> location.nearby.connections.DisconnectionFrame
-	27, // 9: location.nearby.connections.V1Frame.paired_key_encryption:type_name -> location.nearby.connections.PairedKeyEncryptionFrame
-	28, // 10: location.nearby.connections.V1Frame.authentication_message:type_name -> location.nearby.connections.AuthenticationMessageFrame
-	29, // 11: location.nearby.connections.V1Frame.authentication_result:type_name -> location.nearby.connections.AuthenticationResultFrame
-	30, // 12: location.nearby.connections.V1Frame.auto_resume:type_name -> location.nearby.connections.AutoResumeFrame
-	31, // 13: location.nearby.connections.V1Frame.auto_reconnect:type_name -> location.nearby.connections.AutoReconnectFrame
-	24, // 14: location.nearby.connections.V1Frame.bandwidth_upgrade_retry:type_name -> location.nearby.connections.BandwidthUpgradeRetryFrame
+	24, // 6: location.nearby.connections.V1Frame.bandwidth_upgrade_negotiation:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame
+	26, // 7: location.nearby.connections.V1Frame.keep_alive:type_name -> location.nearby.connections.KeepAliveFrame
+	27, // 8: location.nearby.connections.V1Frame.disconnection:type_name -> location.nearby.connections.DisconnectionFrame
+	28, // 9: location.nearby.connections.V1Frame.paired_key_encryption:type_name -> location.nearby.connections.PairedKeyEncryptionFrame
+	29, // 10: location.nearby.connections.V1Frame.authentication_message:type_name -> location.nearby.connections.AuthenticationMessageFrame
+	30, // 11: location.nearby.connections.V1Frame.authentication_result:type_name -> location.nearby.connections.AuthenticationResultFrame
+	31, // 12: location.nearby.connections.V1Frame.auto_resume:type_name -> location.nearby.connections.AutoResumeFrame
+	32, // 13: location.nearby.connections.V1Frame.auto_reconnect:type_name -> location.nearby.connections.AutoReconnectFrame
+	25, // 14: location.nearby.connections.V1Frame.bandwidth_upgrade_retry:type_name -> location.nearby.connections.BandwidthUpgradeRetryFrame
 	3,  // 15: location.nearby.connections.ConnectionRequestFrame.mediums:type_name -> location.nearby.connections.ConnectionRequestFrame.Medium
-	32, // 16: location.nearby.connections.ConnectionRequestFrame.medium_metadata:type_name -> location.nearby.connections.MediumMetadata
-	42, // 17: location.nearby.connections.ConnectionRequestFrame.connections_device:type_name -> location.nearby.connections.ConnectionsDevice
-	43, // 18: location.nearby.connections.ConnectionRequestFrame.presence_device:type_name -> location.nearby.connections.PresenceDevice
+	33, // 16: location.nearby.connections.ConnectionRequestFrame.medium_metadata:type_name -> location.nearby.connections.MediumMetadata
+	43, // 17: location.nearby.connections.ConnectionRequestFrame.connections_device:type_name -> location.nearby.connections.ConnectionsDevice
+	44, // 18: location.nearby.connections.ConnectionRequestFrame.presence_device:type_name -> location.nearby.connections.PresenceDevice
 	4,  // 19: location.nearby.connections.ConnectionRequestFrame.connection_mode:type_name -> location.nearby.connections.ConnectionRequestFrame.ConnectionMode
-	39, // 20: location.nearby.connections.ConnectionRequestFrame.location_hint:type_name -> location.nearby.connections.LocationHint
+	40, // 20: location.nearby.connections.ConnectionRequestFrame.location_hint:type_name -> location.nearby.connections.LocationHint
 	5,  // 21: location.nearby.connections.ConnectionResponseFrame.response:type_name -> location.nearby.connections.ConnectionResponseFrame.ResponseStatus
-	41, // 22: location.nearby.connections.ConnectionResponseFrame.os_info:type_name -> location.nearby.connections.OsInfo
-	39, // 23: location.nearby.connections.ConnectionResponseFrame.location_hint:type_name -> location.nearby.connections.LocationHint
+	42, // 22: location.nearby.connections.ConnectionResponseFrame.os_info:type_name -> location.nearby.connections.OsInfo
+	40, // 23: location.nearby.connections.ConnectionResponseFrame.location_hint:type_name -> location.nearby.connections.LocationHint
 	6,  // 24: location.nearby.connections.PayloadTransferFrame.packet_type:type_name -> location.nearby.connections.PayloadTransferFrame.PacketType
-	44, // 25: location.nearby.connections.PayloadTransferFrame.payload_header:type_name -> location.nearby.connections.PayloadTransferFrame.PayloadHeader
-	45, // 26: location.nearby.connections.PayloadTransferFrame.payload_chunk:type_name -> location.nearby.connections.PayloadTransferFrame.PayloadChunk
-	46, // 27: location.nearby.connections.PayloadTransferFrame.control_message:type_name -> location.nearby.connections.PayloadTransferFrame.ControlMessage
+	45, // 25: location.nearby.connections.PayloadTransferFrame.payload_header:type_name -> location.nearby.connections.PayloadTransferFrame.PayloadHeader
+	46, // 26: location.nearby.connections.PayloadTransferFrame.payload_chunk:type_name -> location.nearby.connections.PayloadTransferFrame.PayloadChunk
+	47, // 27: location.nearby.connections.PayloadTransferFrame.control_message:type_name -> location.nearby.connections.PayloadTransferFrame.ControlMessage
 	10, // 28: location.nearby.connections.BandwidthUpgradeNegotiationFrame.event_type:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.EventType
-	47, // 29: location.nearby.connections.BandwidthUpgradeNegotiationFrame.upgrade_path_info:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo
-	49, // 30: location.nearby.connections.BandwidthUpgradeNegotiationFrame.client_introduction:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroduction
-	50, // 31: location.nearby.connections.BandwidthUpgradeNegotiationFrame.client_introduction_ack:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroductionAck
-	48, // 32: location.nearby.connections.BandwidthUpgradeNegotiationFrame.safe_to_close_prior_channel:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.SafeToClosePriorChannel
+	48, // 29: location.nearby.connections.BandwidthUpgradeNegotiationFrame.upgrade_path_info:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo
+	50, // 30: location.nearby.connections.BandwidthUpgradeNegotiationFrame.client_introduction:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroduction
+	51, // 31: location.nearby.connections.BandwidthUpgradeNegotiationFrame.client_introduction_ack:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.ClientIntroductionAck
+	49, // 32: location.nearby.connections.BandwidthUpgradeNegotiationFrame.safe_to_close_prior_channel:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.SafeToClosePriorChannel
 	12, // 33: location.nearby.connections.BandwidthUpgradeRetryFrame.supported_medium:type_name -> location.nearby.connections.BandwidthUpgradeRetryFrame.Medium
 	13, // 34: location.nearby.connections.AutoResumeFrame.event_type:type_name -> location.nearby.connections.AutoResumeFrame.EventType
 	14, // 35: location.nearby.connections.AutoReconnectFrame.event_type:type_name -> location.nearby.connections.AutoReconnectFrame.EventType
-	33, // 36: location.nearby.connections.MediumMetadata.available_channels:type_name -> location.nearby.connections.AvailableChannels
-	34, // 37: location.nearby.connections.MediumMetadata.wifi_direct_cli_usable_channels:type_name -> location.nearby.connections.WifiDirectCliUsableChannels
-	35, // 38: location.nearby.connections.MediumMetadata.wifi_lan_usable_channels:type_name -> location.nearby.connections.WifiLanUsableChannels
-	36, // 39: location.nearby.connections.MediumMetadata.wifi_aware_usable_channels:type_name -> location.nearby.connections.WifiAwareUsableChannels
-	37, // 40: location.nearby.connections.MediumMetadata.wifi_hotspot_sta_usable_channels:type_name -> location.nearby.connections.WifiHotspotStaUsableChannels
-	38, // 41: location.nearby.connections.MediumMetadata.medium_role:type_name -> location.nearby.connections.MediumRole
+	34, // 36: location.nearby.connections.MediumMetadata.available_channels:type_name -> location.nearby.connections.AvailableChannels
+	35, // 37: location.nearby.connections.MediumMetadata.wifi_direct_cli_usable_channels:type_name -> location.nearby.connections.WifiDirectCliUsableChannels
+	36, // 38: location.nearby.connections.MediumMetadata.wifi_lan_usable_channels:type_name -> location.nearby.connections.WifiLanUsableChannels
+	37, // 39: location.nearby.connections.MediumMetadata.wifi_aware_usable_channels:type_name -> location.nearby.connections.WifiAwareUsableChannels
+	38, // 40: location.nearby.connections.MediumMetadata.wifi_hotspot_sta_usable_channels:type_name -> location.nearby.connections.WifiHotspotStaUsableChannels
+	39, // 41: location.nearby.connections.MediumMetadata.medium_role:type_name -> location.nearby.connections.MediumRole
 	15, // 42: location.nearby.connections.LocationHint.format:type_name -> location.nearby.connections.LocationStandard.Format
 	16, // 43: location.nearby.connections.OsInfo.type:type_name -> location.nearby.connections.OsInfo.OsType
 	0,  // 44: location.nearby.connections.ConnectionsDevice.endpoint_type:type_name -> location.nearby.connections.EndpointType
@@ -4685,22 +4762,24 @@ var file_offline_wire_formats_proto_depIdxs = []int32{
 	7,  // 48: location.nearby.connections.PayloadTransferFrame.PayloadHeader.type:type_name -> location.nearby.connections.PayloadTransferFrame.PayloadHeader.PayloadType
 	9,  // 49: location.nearby.connections.PayloadTransferFrame.ControlMessage.event:type_name -> location.nearby.connections.PayloadTransferFrame.ControlMessage.EventType
 	11, // 50: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.medium:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.Medium
-	51, // 51: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_hotspot_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentials
-	52, // 52: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_lan_socket:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiLanSocket
-	53, // 53: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.bluetooth_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.BluetoothCredentials
-	54, // 54: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_aware_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiAwareCredentials
-	55, // 55: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_direct_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiDirectCredentials
-	56, // 56: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.web_rtc_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials
-	57, // 57: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.awdl_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.AwdlCredentials
-	58, // 58: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.upgrade_path_request:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest
-	39, // 59: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials.location_hint:type_name -> location.nearby.connections.LocationHint
-	11, // 60: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest.mediums:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.Medium
-	32, // 61: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest.medium_meta_data:type_name -> location.nearby.connections.MediumMetadata
-	62, // [62:62] is the sub-list for method output_type
-	62, // [62:62] is the sub-list for method input_type
-	62, // [62:62] is the sub-list for extension type_name
-	62, // [62:62] is the sub-list for extension extendee
-	0,  // [0:62] is the sub-list for field type_name
+	52, // 51: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_hotspot_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentials
+	53, // 52: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_lan_socket:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiLanSocket
+	54, // 53: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.bluetooth_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.BluetoothCredentials
+	55, // 54: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_aware_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiAwareCredentials
+	56, // 55: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.wifi_direct_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiDirectCredentials
+	57, // 56: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.web_rtc_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials
+	58, // 57: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.awdl_credentials:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.AwdlCredentials
+	59, // 58: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.upgrade_path_request:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest
+	23, // 59: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiHotspotCredentials.address_candidates:type_name -> location.nearby.connections.ServiceAddress
+	23, // 60: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WifiLanSocket.address_candidates:type_name -> location.nearby.connections.ServiceAddress
+	40, // 61: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.WebRtcCredentials.location_hint:type_name -> location.nearby.connections.LocationHint
+	11, // 62: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest.mediums:type_name -> location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.Medium
+	33, // 63: location.nearby.connections.BandwidthUpgradeNegotiationFrame.UpgradePathInfo.UpgradePathRequest.medium_meta_data:type_name -> location.nearby.connections.MediumMetadata
+	64, // [64:64] is the sub-list for method output_type
+	64, // [64:64] is the sub-list for method input_type
+	64, // [64:64] is the sub-list for extension type_name
+	64, // [64:64] is the sub-list for extension extendee
+	0,  // [0:64] is the sub-list for field type_name
 }
 
 func init() { file_offline_wire_formats_proto_init() }
@@ -4718,7 +4797,7 @@ func file_offline_wire_formats_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_offline_wire_formats_proto_rawDesc), len(file_offline_wire_formats_proto_rawDesc)),
 			NumEnums:      18,
-			NumMessages:   41,
+			NumMessages:   42,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

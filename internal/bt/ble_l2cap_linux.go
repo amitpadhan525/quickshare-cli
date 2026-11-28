@@ -25,6 +25,10 @@ func DialBLEL2CAP(ctx context.Context, addr [6]byte, addrType string, psm uint16
 	if psm == 0 {
 		return nil, fmt.Errorf("invalid zero BLE L2CAP PSM")
 	}
+	releaseAgent, _ := AcquireAutoAcceptAgent()
+	if releaseAgent != nil {
+		defer releaseAgent()
+	}
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
 		if ctx.Err() != nil {
@@ -122,6 +126,7 @@ func ListenBLEL2CAP(ctx context.Context, adapterMAC [6]byte, slot0Fn func() []by
 		return 0, nil, fmt.Errorf("unexpected BLE L2CAP bound address %T", bound)
 	}
 	psm := l2sa.PSM
+	releaseAgent, _ := AcquireAutoAcceptAgent()
 
 	var once sync.Once
 	closedCh := make(chan struct{})
@@ -130,6 +135,9 @@ func ListenBLEL2CAP(ctx context.Context, adapterMAC [6]byte, slot0Fn func() []by
 			close(closedCh)
 			_ = unix.Shutdown(fd, unix.SHUT_RDWR)
 			_ = unix.Close(fd)
+			if releaseAgent != nil {
+				releaseAgent()
+			}
 		})
 	}
 

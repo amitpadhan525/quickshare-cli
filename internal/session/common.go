@@ -124,16 +124,19 @@ func readConnectionResponse(wc *wireConn) (*connections.OfflineFrame, error) {
 
 // wireConn serializes writes over a net.Conn and switches cleanly to UKEY2 encryption and upgraded links.
 type wireConn struct {
-	wconn       net.Conn
-	rconn       net.Conn
-	pendingConn net.Conn
-	upgradeMu   sync.Mutex
-	writeMu     sync.Mutex
-	encMu       sync.RWMutex
-	ukeySess    *ukey2.Session
-	encrypted   bool
-	closedOnce  sync.Once
-	closedCh    chan struct{}
+	wconn              net.Conn
+	rconn              net.Conn
+	pendingConn        net.Conn
+	priorConn          net.Conn
+	pauseCh            chan struct{}
+	sawRemoteLastWrite bool
+	upgradeMu          sync.Mutex
+	writeMu            sync.Mutex
+	encMu              sync.RWMutex
+	ukeySess           *ukey2.Session
+	encrypted          bool
+	closedOnce         sync.Once
+	closedCh           chan struct{}
 }
 
 func newWireConn(conn net.Conn) *wireConn {
@@ -151,6 +154,45 @@ func (w *wireConn) enableEncryption(sess *ukey2.Session) {
 	w.encMu.Unlock()
 }
 
+func (w *wireConn) waitWriterUnpaused() error {
+	for {
+		w.upgradeMu.Lock()
+		ch := w.pauseCh
+		w.upgradeMu.Unlock()
+		if ch == nil {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-w.closedCh:
+			return net.ErrClosed
+		}
+	}
+}
+
+func (w *wireConn) isWritePaused() bool {
+	w.upgradeMu.Lock()
+	paused := w.pauseCh != nil
+	w.upgradeMu.Unlock()
+	return paused
+}
+
+func (w *wireConn) sealOfflineFrameLocked(frame *connections.OfflineFrame) ([]byte, error) {
+	raw, err := proto.Marshal(frame)
+	if err != nil {
+		return nil, err
+	}
+	w.encMu.RLock()
+	enc := w.encrypted
+	sess := w.ukeySess
+	w.encMu.RUnlock()
+
+	if enc && sess != nil {
+		return sess.EncryptMessage(raw)
+	}
+	return raw, nil
+}
+
 func (w *wireConn) writeRaw(data []byte) error {
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
@@ -158,73 +200,125 @@ func (w *wireConn) writeRaw(data []byte) error {
 }
 
 func (w *wireConn) writeOfflineFrame(frame *connections.OfflineFrame) error {
-	raw, err := proto.Marshal(frame)
-	if err != nil {
+	if err := w.waitWriterUnpaused(); err != nil {
 		return err
 	}
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
 
-	w.encMu.RLock()
-	enc := w.encrypted
-	sess := w.ukeySess
-	w.encMu.RUnlock()
-
-	if enc && sess != nil {
-		sealed, err := sess.EncryptMessage(raw)
-		if err != nil {
-			return err
-		}
-		return protocol.WriteFrame(w.wconn, sealed)
+	out, err := w.sealOfflineFrameLocked(frame)
+	if err != nil {
+		return err
 	}
-	return protocol.WriteFrame(w.wconn, raw)
+	return protocol.WriteFrame(w.wconn, out)
+}
+
+func (w *wireConn) writeOfflineFrameOnPrior(frame *connections.OfflineFrame) error {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+
+	w.upgradeMu.Lock()
+	prior := w.priorConn
+	if prior == nil {
+		prior = w.rconn
+	}
+	w.upgradeMu.Unlock()
+	if prior == nil {
+		return errors.New("no prior channel")
+	}
+
+	out, err := w.sealOfflineFrameLocked(frame)
+	if err != nil {
+		return err
+	}
+	return protocol.WriteFrame(prior, out)
 }
 
 // commitWriterUpgrade records newConn for the reader, sends LAST_WRITE_TO_PRIOR_CHANNEL
-// on the old socket, and immediately switches all subsequent writes to newConn.
+// on the old socket, and pauses new writes on newConn until SAFE_TO_CLOSE_PRIOR_CHANNEL
+// drains the old socket (preventing UKEY2 sequence desynchronization).
 func (w *wireConn) commitWriterUpgrade(newConn net.Conn) error {
 	lastWrite := newBandwidthUpgradeEventFrame(connections.BandwidthUpgradeNegotiationFrame_LAST_WRITE_TO_PRIOR_CHANNEL)
-	raw, err := proto.Marshal(lastWrite)
-	if err != nil {
-		_ = newConn.Close()
-		return err
-	}
+	safeFrame := newBandwidthUpgradeEventFrame(connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL)
 
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
 
-	w.encMu.RLock()
-	enc := w.encrypted
-	sess := w.ukeySess
-	w.encMu.RUnlock()
-
-	out := raw
-	if enc && sess != nil {
-		out, err = sess.EncryptMessage(raw)
-		if err != nil {
-			_ = newConn.Close()
-			return err
-		}
+	out, err := w.sealOfflineFrameLocked(lastWrite)
+	if err != nil {
+		_ = newConn.Close()
+		return err
 	}
-	if err := protocol.WriteFrame(w.wconn, out); err != nil {
+	oldConn := w.wconn
+	if err := protocol.WriteFrame(oldConn, out); err != nil {
 		_ = newConn.Close()
 		return err
 	}
 
+	pauseCh := make(chan struct{})
 	w.upgradeMu.Lock()
 	w.pendingConn = newConn
+	w.priorConn = oldConn
+	w.pauseCh = pauseCh
+	alreadySawLastWrite := w.sawRemoteLastWrite
 	w.upgradeMu.Unlock()
+
 	w.wconn = newConn
+
+	if alreadySawLastWrite {
+		if safeOut, sErr := w.sealOfflineFrameLocked(safeFrame); sErr == nil {
+			_ = protocol.WriteFrame(oldConn, safeOut)
+		}
+	}
+
+	// Safety net in case a remote stack switches sockets without sending SAFE_TO_CLOSE_PRIOR_CHANNEL.
+	go func(pc chan struct{}) {
+		t := time.NewTimer(2500 * time.Millisecond)
+		defer t.Stop()
+		select {
+		case <-pc:
+		case <-w.closedCh:
+		case <-t.C:
+			w.upgradeMu.Lock()
+			if w.pauseCh == pc {
+				w.pauseCh = nil
+				close(pc)
+			}
+			w.upgradeMu.Unlock()
+		}
+	}(pauseCh)
+
 	return nil
 }
 
-// completeReaderUpgrade swaps the reader socket from the prior channel to pendingConn.
-// Must be called only from the single reader goroutine after receiving LAST_WRITE_TO_PRIOR_CHANNEL.
+// handleLastWriteOnPrior responds on the prior socket with SAFE_TO_CLOSE_PRIOR_CHANNEL
+// (or defers it until commitWriterUpgrade creates pendingConn).
+func (w *wireConn) handleLastWriteOnPrior() {
+	w.upgradeMu.Lock()
+	w.sawRemoteLastWrite = true
+	ready := w.pendingConn != nil
+	w.upgradeMu.Unlock()
+	if ready {
+		_ = w.writeOfflineFrameOnPrior(newBandwidthUpgradeEventFrame(connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL))
+	}
+}
+
+// completeReaderUpgrade swaps the reader socket from the prior channel to pendingConn,
+// closes the prior socket, and resumes queued writes on the upgraded channel.
 func (w *wireConn) completeReaderUpgrade() bool {
 	w.upgradeMu.Lock()
 	next := w.pendingConn
+	pc := w.pauseCh
+	prior := w.priorConn
 	w.pendingConn = nil
+	w.priorConn = nil
+	w.pauseCh = nil
+	w.sawRemoteLastWrite = false
 	w.upgradeMu.Unlock()
+
+	if pc != nil {
+		close(pc)
+	}
 	if next == nil {
 		return false
 	}
@@ -233,11 +327,23 @@ func (w *wireConn) completeReaderUpgrade() bool {
 	if old != nil && old != next {
 		_ = old.Close()
 	}
+	if prior != nil && prior != old && prior != next {
+		_ = prior.Close()
+	}
 	return true
 }
 
 func (w *wireConn) readFrame() ([]byte, error) {
-	return protocol.ReadFrame(w.rconn)
+	raw, err := protocol.ReadFrame(w.rconn)
+	if err != nil {
+		w.upgradeMu.Lock()
+		hasPending := w.pendingConn != nil && w.sawRemoteLastWrite
+		w.upgradeMu.Unlock()
+		if hasPending && w.completeReaderUpgrade() {
+			return protocol.ReadFrame(w.rconn)
+		}
+	}
+	return raw, err
 }
 
 func (w *wireConn) readOfflineFrame() (*connections.OfflineFrame, error) {
@@ -280,6 +386,9 @@ func (w *wireConn) sendSharingFrame(frame *sharing.Frame) error {
 }
 
 func (w *wireConn) sendKeepAlive(ack bool) error {
+	if w.isWritePaused() {
+		return nil
+	}
 	ver := connections.OfflineFrame_V1
 	ft := connections.V1Frame_KEEP_ALIVE
 	return w.writeOfflineFrame(&connections.OfflineFrame{
@@ -340,10 +449,20 @@ func (w *wireConn) close() {
 		close(w.closedCh)
 		w.upgradeMu.Lock()
 		pend := w.pendingConn
+		prior := w.priorConn
+		pc := w.pauseCh
 		w.pendingConn = nil
+		w.priorConn = nil
+		w.pauseCh = nil
 		w.upgradeMu.Unlock()
+		if pc != nil {
+			close(pc)
+		}
 		if pend != nil {
 			_ = pend.Close()
+		}
+		if prior != nil && prior != pend {
+			_ = prior.Close()
 		}
 		if w.rconn != nil {
 			_ = w.rconn.Close()

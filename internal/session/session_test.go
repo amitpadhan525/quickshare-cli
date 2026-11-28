@@ -441,16 +441,106 @@ func TestEndToEndBandwidthUpgradeWifiLan(t *testing.T) {
 	if err := <-srvCommitErr; err != nil {
 		t.Fatal(err)
 	}
-	upgC.handleFrame(ctx, wcC, srvLast)
-	// Server reader sees SAFE_TO_CLOSE_PRIOR_CHANNEL on the upgraded TCP socket
-	if !wcS.completeReaderUpgrade() {
-		t.Fatalf("expected server completeReaderUpgrade to succeed")
-	}
-	safeF, err := wcS.readOfflineFrame()
+
+	// Both sides respond to LAST_WRITE_TO_PRIOR_CHANNEL with SAFE_TO_CLOSE_PRIOR_CHANNEL on the prior socket,
+	// then swap readers to the upgraded TCP socket on receiving SAFE_TO_CLOSE_PRIOR_CHANNEL.
+	cliHandleDone := make(chan struct{})
+	go func() {
+		defer close(cliHandleDone)
+		upgC.handleFrame(ctx, wcC, srvLast)
+	}()
+	upgS := &upgradeState{localID: "S001", allowWifiAP: true}
+	srvHandleDone := make(chan struct{})
+	go func() {
+		defer close(srvHandleDone)
+		upgS.handleFrame(ctx, wcS, lastF)
+	}()
+
+	srvSafe, err := wcS.readOfflineFrame()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if safeF.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() != connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL {
-		t.Fatalf("expected SAFE_TO_CLOSE_PRIOR_CHANNEL on upgraded TCP socket")
+	cliSafe, err := wcC.readOfflineFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-cliHandleDone
+	<-srvHandleDone
+
+	if srvSafe.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() != connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL {
+		t.Fatalf("expected SAFE_TO_CLOSE_PRIOR_CHANNEL on server prior channel")
+	}
+	if cliSafe.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() != connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL {
+		t.Fatalf("expected SAFE_TO_CLOSE_PRIOR_CHANNEL on client prior channel")
+	}
+
+	upgS.handleFrame(ctx, wcS, srvSafe)
+	upgC.handleFrame(ctx, wcC, cliSafe)
+
+	// Verify subsequent frames flow cleanly over the upgraded high-speed TCP socket.
+	if err := wcC.sendKeepAlive(false); err != nil {
+		t.Fatalf("client write on upgraded TCP socket: %v", err)
+	}
+	kaFrame, err := wcS.readOfflineFrame()
+	if err != nil {
+		t.Fatalf("server read from upgraded TCP socket: %v", err)
+	}
+	if kaFrame.GetV1().GetType() != connections.V1Frame_KEEP_ALIVE {
+		t.Fatalf("expected KEEP_ALIVE on upgraded socket, got %v", kaFrame.GetV1().GetType())
+	}
+}
+
+func TestHotspotUpgradeTargetsAndFrames(t *testing.T) {
+	// 1. AddressCandidates take precedence, plus explicit fallback gateway & 0.0.0.0 replacement.
+	p32 := int32(43210)
+	ssid := "QS-TestAP"
+	pass := "secret123456"
+	gwZero := "0.0.0.0"
+	creds := &connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials{
+		Ssid:     &ssid,
+		Password: &pass,
+		Port:     &p32,
+		Gateway:  &gwZero,
+		AddressCandidates: []*connections.ServiceAddress{
+			{IpAddress: []byte{192, 168, 49, 1}, Port: &p32},
+		},
+	}
+	targets := collectHotspotTargets(creds, "", 43210)
+	if len(targets) != 1 || targets[0] != "192.168.49.1:43210" {
+		t.Fatalf("unexpected hotspot targets: %v", targets)
+	}
+
+	// Empty candidates + 0.0.0.0 includes fallback hotspot gateway (and any live NM gateway).
+	credsEmpty := &connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WifiHotspotCredentials{
+		Ssid:     &ssid,
+		Password: &pass,
+		Port:     &p32,
+		Gateway:  &gwZero,
+	}
+	targetsFallback := collectHotspotTargets(credsEmpty, "qs-test-none", 43210)
+	if len(targetsFallback) == 0 || targetsFallback[len(targetsFallback)-1] != "192.168.43.1:43210" {
+		t.Fatalf("expected fallback hotspot gateway 192.168.43.1:43210, got %v", targetsFallback)
+	}
+
+	// 2. WifiHotspot upgrade path frame encodes both gateway/port and address_candidates.
+	hsFrame := newWifiHotspotUpgradePathFrame(ssid, pass, "10.42.0.1", 5555)
+	hsCred := hsFrame.GetV1().GetBandwidthUpgradeNegotiation().GetUpgradePathInfo().GetWifiHotspotCredentials()
+	if hsCred.GetGateway() != "10.42.0.1" || hsCred.GetPort() != 5555 || len(hsCred.GetAddressCandidates()) != 1 {
+		t.Fatalf("unexpected hotspot frame creds: %+v", hsCred)
+	}
+
+	// 3. UpgradePathRequest requests WIFI_HOTSPOT with client capability metadata.
+	reqFrame := newUpgradePathRequestFrame(connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WIFI_HOTSPOT)
+	req := reqFrame.GetV1().GetBandwidthUpgradeNegotiation().GetUpgradePathInfo().GetUpgradePathRequest()
+	if len(req.GetMediums()) != 1 || !req.GetMediumMetaData().GetMediumRole().GetSupportWifiHotspotClient() {
+		t.Fatalf("unexpected UPGRADE_PATH_REQUEST frame: %+v", req)
+	}
+
+	// 4. Subnet heuristic correctly distinguishes same-LAN vs off-LAN IPs.
+	if !sameSubnet24(net.ParseIP("192.168.1.25"), net.ParseIP("192.168.1.99")) {
+		t.Fatalf("expected same /24 subnet to return true")
+	}
+	if sameSubnet24(net.ParseIP("10.119.208.31"), net.ParseIP("192.168.43.10")) {
+		t.Fatalf("expected different /24 subnets to return false")
 	}
 }

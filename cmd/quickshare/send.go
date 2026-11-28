@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/ble"
 	"github.com/amitpadhan525/quickshare-cli/internal/bt"
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
@@ -150,7 +151,18 @@ func sendToPeer(ctx context.Context, endpointID string, cfg sendConfig, peer dis
 	if err != nil {
 		return err
 	}
-	conn, err := dialPeer(ctx, peer, cfg.beta)
+	if cfg.beta {
+		if rel, aErr := bt.AcquireAutoAcceptAgent(); aErr == nil && rel != nil {
+			defer rel()
+		}
+	}
+
+	// If initial offline discovery missed BT MAC / PSM, enrich from BlueZ cache or brief BLE wake-up.
+	if cfg.beta && len(peer.Addrs()) == 0 && !peer.HasBTAddr && !(peer.BLEPSM > 0 && peer.HasBLEAddr) {
+		peer = resolveOfflinePeer(ctx, endpointID, peer, cfg.beta)
+	}
+
+	conn, err := dialPeerWithWakeup(ctx, peer, cfg.beta)
 	if err != nil {
 		return err
 	}
@@ -294,6 +306,68 @@ func peerMatches(p discovery.Peer, target string) bool {
 		return true
 	}
 	return p.Name != "" && strings.Contains(strings.ToLower(p.Name), t)
+}
+
+func dialPeerWithWakeup(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error) {
+	if beta && len(p.Addrs()) == 0 {
+		fastCtx, stopFast := context.WithCancel(ctx)
+		defer stopFast()
+		_, _ = ble.StartFastInit(fastCtx)
+
+		conn, err := dialPeer(ctx, p, beta)
+		if err == nil || ctx.Err() != nil {
+			return conn, err
+		}
+		// Give a freshly-woken Android receiver ~900ms to open its NearbySharing socket before one retry.
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(900 * time.Millisecond):
+		}
+		return dialPeer(ctx, p, beta)
+	}
+	return dialPeer(ctx, p, beta)
+}
+
+func resolveOfflinePeer(ctx context.Context, selfID string, p discovery.Peer, beta bool) discovery.Peer {
+	fastCtx, stopFast := context.WithCancel(ctx)
+	defer stopFast()
+	_, _ = ble.StartFastInit(fastCtx)
+
+	if p.Name != "" {
+		normTarget := normalizeDeviceName(p.Name)
+		for _, dev := range bt.LookupCachedBTDevices() {
+			if dev.Name != "" && normalizeDeviceName(dev.Name) == normTarget {
+				p.BTAddr = dev.Addr
+				p.HasBTAddr = true
+				p.BTAddrExplicit = true
+				return p
+			}
+		}
+	}
+
+	rescanCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_ = discovery.BrowseAll(rescanCtx, selfID, beta, func(cand discovery.Peer) {
+		if (p.EndpointID != "" && strings.EqualFold(cand.EndpointID, p.EndpointID)) ||
+			(p.Name != "" && strings.EqualFold(cand.Name, p.Name)) {
+			if len(cand.Addrs()) > 0 || cand.HasBTAddr || (cand.BLEPSM > 0 && cand.HasBLEAddr) {
+				p = cand
+				cancel()
+			}
+		}
+	})
+	return p
+}
+
+func normalizeDeviceName(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error) {

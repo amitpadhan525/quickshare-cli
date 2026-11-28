@@ -156,14 +156,10 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 		}
 	}()
 
-	// If initial connection came over Bluetooth and we have a local Wi-Fi/LAN IP, offer WIFI_LAN upgrade.
+	// If initial connection came over Bluetooth, offer the fastest reachable Wi-Fi upgrade (LAN or Hotspot).
 	if cb.AllowWifiUpgrade && conn.RemoteAddr() != nil && conn.RemoteAddr().Network() == "bluetooth" {
-		for _, m := range creq.GetMediums() {
-			if m == connections.ConnectionRequestFrame_WIFI_LAN {
-				upg.offerLocalWifiLanUpgrade(ctx, wc)
-				break
-			}
-		}
+		upg.setPeerCapabilities(creq.GetMediums(), creq.GetMediumMetadata())
+		upg.startBestWifiUpgrade(ctx, wc)
 	}
 
 	// 5. PairedKeyEncryption
