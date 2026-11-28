@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,18 +65,70 @@ func Advertise(endpointID string, info *protocol.EndpointInfo, port int) (*Adver
 	}
 
 	ifaces := multicastInterfaces()
-	srv, err := zeroconf.Register(
-		instanceName,
-		protocol.ServiceType,
-		"local.",
-		port,
-		[]string{"n=" + txtVal},
-		ifaces,
-	)
+	ips := advertisedIPs(ifaces)
+	host, _ := os.Hostname()
+	if strings.TrimSpace(host) == "" {
+		host = "quickshare"
+	}
+
+	var srv *zeroconf.Server
+	if len(ips) > 0 {
+		srv, err = zeroconf.RegisterProxy(
+			instanceName,
+			protocol.ServiceType,
+			"local.",
+			port,
+			host,
+			ips,
+			[]string{"n=" + txtVal},
+			ifaces,
+		)
+	} else {
+		srv, err = zeroconf.Register(
+			instanceName,
+			protocol.ServiceType,
+			"local.",
+			port,
+			[]string{"n=" + txtVal},
+			ifaces,
+		)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("register mDNS service: %w", err)
 	}
 	return &Advertiser{server: srv}, nil
+}
+
+func advertisedIPs(ifaces []net.Interface) []string {
+	var v4, v6 []string
+	seen := make(map[string]struct{})
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			ip := ipNet.IP
+			if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+				continue
+			}
+			s := ip.String()
+			if _, exists := seen[s]; exists {
+				continue
+			}
+			seen[s] = struct{}{}
+			if ip.To4() != nil {
+				v4 = append(v4, s)
+			} else {
+				v6 = append(v6, s)
+			}
+		}
+	}
+	return append(v4, v6...)
 }
 
 // Close stops advertising the mDNS service.

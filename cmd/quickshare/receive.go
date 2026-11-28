@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
+	"runtime"
+	"strings"
 	"sync"
 
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
@@ -15,14 +18,17 @@ import (
 	"github.com/amitpadhan525/quickshare-cli/internal/session"
 )
 
+const defaultReceivePort = 45333
+
 func runReceive(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("receive", flag.ContinueOnError)
 	name := fs.String("name", defaultDeviceName(), "Device name advertised to nearby senders")
 	devTypeStr := fs.String("type", "laptop", "Device type (laptop, phone, tablet)")
 	outDir := fs.String("dir", defaultDownloadsDir(), "Directory to save received files")
-	port := fs.Int("port", 0, "TCP port to listen on (0 = automatic)")
+	port := fs.Int("port", -1, fmt.Sprintf("TCP port to listen on (default %d, 0 = automatic)", defaultReceivePort))
 	autoAccept := fs.Bool("auto-accept", false, "Automatically accept incoming transfers without prompting")
 	once := fs.Bool("once", false, "Exit after completing one transfer")
+	verbose := fs.Bool("verbose", false, "Log incoming connection attempts")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -40,7 +46,15 @@ func runReceive(ctx context.Context, args []string) error {
 		return fmt.Errorf("prepare output dir: %w", err)
 	}
 
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", *port))
+	var ln net.Listener
+	if *port < 0 {
+		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", defaultReceivePort))
+		if err != nil {
+			ln, err = net.Listen("tcp", ":0")
+		}
+	} else {
+		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", *port))
+	}
 	if err != nil {
 		return fmt.Errorf("listen tcp: %w", err)
 	}
@@ -68,6 +82,10 @@ func runReceive(ctx context.Context, args []string) error {
 	fmt.Printf("  Endpoint ID : %s\n", endpointID)
 	fmt.Printf("  Listening   : TCP port %d (mDNS %s)\n", listenPort, protocol.ServiceType)
 	fmt.Printf("  Output Dir  : %s\n", *outDir)
+	if isUFWActive() {
+		fmt.Printf("  Firewall    : ufw is active! Allow incoming transfers with:\n")
+		fmt.Printf("                sudo ufw allow %d/tcp\n", listenPort)
+	}
 	fmt.Println("Waiting for incoming transfers (press Ctrl+C to stop)...")
 
 	var promptMu sync.Mutex
@@ -82,6 +100,11 @@ func runReceive(ctx context.Context, args []string) error {
 		}
 
 		handle := func(c net.Conn) {
+			if *verbose {
+				fmt.Printf("\n[%s] Incoming TCP connection from %s\n", endpointID, c.RemoteAddr())
+			} else {
+				fmt.Printf("\nIncoming connection from %s, negotiating...\n", c.RemoteAddr())
+			}
 			var progressPrinted bool
 			err := session.HandleInbound(ctx, c, session.InboundCallbacks{
 				OutputDir: *outDir,
@@ -139,4 +162,15 @@ func runReceive(ctx context.Context, args []string) error {
 		}
 		go handle(conn)
 	}
+}
+
+func isUFWActive() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	out, err := exec.Command("systemctl", "is-active", "ufw").Output()
+	if err == nil && strings.TrimSpace(string(out)) == "active" {
+		return true
+	}
+	return false
 }

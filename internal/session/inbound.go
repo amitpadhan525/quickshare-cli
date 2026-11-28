@@ -72,9 +72,16 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 	if err != nil {
 		return fmt.Errorf("parse remote endpoint info: %w", err)
 	}
+	remoteName := epInfo.Name
+	if remoteName == "" {
+		remoteName = creq.GetEndpointName()
+	}
+	if remoteName == "" {
+		remoteName = "Unknown Device"
+	}
 	remote := RemoteDevice{
 		EndpointID: creq.GetEndpointId(),
-		Name:       epInfo.Name,
+		Name:       remoteName,
 		DeviceType: epInfo.DeviceType,
 	}
 
