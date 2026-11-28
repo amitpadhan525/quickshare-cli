@@ -147,7 +147,12 @@ func Browse(ctx context.Context, selfEndpointID string, onPeer func(Peer)) error
 	}
 	resolver, err := zeroconf.NewResolver(opts...)
 	if err != nil {
-		return fmt.Errorf("create mDNS resolver: %w", err)
+		// Fall back to IPv4-only mDNS if IPv6 multicast join fails on some adapters.
+		opts4 := append(append([]zeroconf.ClientOption(nil), opts...), zeroconf.SelectIPTraffic(zeroconf.IPv4))
+		resolver, err = zeroconf.NewResolver(opts4...)
+		if err != nil {
+			return fmt.Errorf("create mDNS resolver: %w", err)
+		}
 	}
 
 	entries := make(chan *zeroconf.ServiceEntry, 32)

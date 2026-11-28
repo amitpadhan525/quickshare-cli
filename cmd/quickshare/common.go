@@ -4,12 +4,40 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/amitpadhan525/quickshare-cli/internal/session"
 )
+
+type stdinLine struct {
+	text string
+	err  error
+}
+
+var stdinLines = startStdinReader()
+
+func startStdinReader() <-chan stdinLine {
+	ch := make(chan stdinLine)
+	go func() {
+		reader := bufio.NewReader(os.Stdin)
+		for {
+			line, err := reader.ReadString('\n')
+			if err == io.EOF && len(line) > 0 {
+				ch <- stdinLine{text: strings.TrimSpace(line), err: nil}
+				ch <- stdinLine{err: io.EOF}
+				return
+			}
+			ch <- stdinLine{text: strings.TrimSpace(line), err: err}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return ch
+}
 
 func defaultDeviceName() string {
 	host, err := os.Hostname()
@@ -45,28 +73,17 @@ func humanBytes(n int64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
-var stdinReader = bufio.NewReader(os.Stdin)
-
 func promptLine(ctx context.Context, prompt string) (string, error) {
 	fmt.Print(prompt)
-	ch := make(chan struct {
-		line string
-		err  error
-	}, 1)
-	go func() {
-		line, err := stdinReader.ReadString('\n')
-		ch <- struct {
-			line string
-			err  error
-		}{line: strings.TrimSpace(line), err: err}
-	}()
-
 	select {
 	case <-ctx.Done():
 		fmt.Println()
 		return "", ctx.Err()
-	case res := <-ch:
-		return res.line, res.err
+	case res, ok := <-stdinLines:
+		if !ok {
+			return "", io.EOF
+		}
+		return res.text, res.err
 	}
 }
 

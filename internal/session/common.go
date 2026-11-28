@@ -196,6 +196,10 @@ func (w *wireConn) sendDisconnection() {
 			Disconnection: &connections.DisconnectionFrame{},
 		},
 	})
+	if cw, ok := w.conn.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+	time.Sleep(50 * time.Millisecond)
 }
 
 func (w *wireConn) startKeepAliveLoop() {

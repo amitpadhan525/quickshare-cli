@@ -10,7 +10,7 @@ import (
 	"syscall"
 )
 
-var version = "0.1.1"
+var version = "0.1.2"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
