@@ -1,6 +1,6 @@
 # Binaries
-quickshare
-quickshare.exe
+/quickshare
+/quickshare.exe
 /dist/
 /bin/
 *.exe
