@@ -81,6 +81,23 @@ func randomInt64() int64 {
 	return v
 }
 
+func localIPv4(conn net.Conn) []byte {
+	if conn == nil {
+		return nil
+	}
+	tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr)
+	if !ok || tcpAddr == nil || tcpAddr.IP == nil {
+		return nil
+	}
+	ip4 := tcpAddr.IP.To4()
+	if ip4 == nil || ip4.IsLoopback() {
+		return nil
+	}
+	out := make([]byte, 4)
+	copy(out, ip4)
+	return out
+}
+
 func readConnectionResponse(wc *wireConn) (*connections.OfflineFrame, error) {
 	for {
 		frame, err := wc.readOfflineFrame()

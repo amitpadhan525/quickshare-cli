@@ -162,7 +162,9 @@ func StartReceiverAdvert(ctx context.Context, endpointID string, info *protocol.
 	if appRegistered {
 		hdrType = "peripheral"
 	}
-	hdrSD := ReceiverHeader(fullSD, extOK)
+	// Keep extended=false (0x41) on the connectable peripheral header so Android/Samsung phones
+	// read Slot-0 GATT directly on this RPA MAC rather than waiting for an extended packet on a separate MAC.
+	hdrSD := ReceiverHeader(fullSD, false)
 	hdrErr := registerAdv("hdr", hdrType, hdrSD)
 	if !extOK && hdrErr != nil {
 		if appRegistered {

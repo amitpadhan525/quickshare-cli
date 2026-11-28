@@ -97,6 +97,7 @@ type Advertiser struct {
 	bleCancel context.CancelFunc
 	bleStop   func()
 	bleErr    error
+	advCancel context.CancelFunc
 }
 
 // BLEReceiverStatus reports whether Linux BLE 0xFEF3 receiver advertising started.
@@ -155,11 +156,15 @@ func Advertise(endpointID string, info *protocol.EndpointInfo, port int) (*Adver
 	bleCtx, bleCancel := context.WithCancel(context.Background())
 	bleStop, bleErr := ble.StartReceiverAdvert(bleCtx, endpointID, info)
 
+	advCtx, advCancel := context.WithCancel(context.Background())
+	go reannounceMDNS(advCtx, instanceName, host, port, txtVal, ips, ifaces)
+
 	return &Advertiser{
 		server:    srv,
 		bleCancel: bleCancel,
 		bleStop:   bleStop,
 		bleErr:    bleErr,
+		advCancel: advCancel,
 	}, nil
 }
 
@@ -199,6 +204,9 @@ func advertisedIPs(ifaces []net.Interface) []string {
 func (a *Advertiser) Close() {
 	if a == nil {
 		return
+	}
+	if a.advCancel != nil {
+		a.advCancel()
 	}
 	if a.bleStop != nil {
 		a.bleStop()
@@ -403,13 +411,23 @@ func mergeIPs(a, b []net.IP) []net.IP {
 	return out
 }
 
+func isVirtualInterface(name string) bool {
+	n := strings.ToLower(name)
+	for _, prefix := range []string{"docker", "virbr", "veth", "vmnet", "vboxnet", "br-", "tun", "tap"} {
+		if strings.HasPrefix(n, prefix) {
+			return true
+		}
+	}
+	return n == "br0"
+}
+
 func multicastInterfaces() []net.Interface {
 	all, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
 	defaultIP := primaryOutboundIP()
-	var primary, rest []net.Interface
+	var primary, physical, virtual []net.Interface
 	for _, iface := range all {
 		if iface.Flags&net.FlagUp == 0 {
 			continue
@@ -445,11 +463,97 @@ func multicastInterfaces() []net.Interface {
 		}
 		if isPrimary {
 			primary = append(primary, iface)
+		} else if isVirtualInterface(iface.Name) {
+			virtual = append(virtual, iface)
 		} else {
-			rest = append(rest, iface)
+			physical = append(physical, iface)
 		}
 	}
-	return append(primary, rest...)
+	out := append(primary, physical...)
+	if len(out) == 0 {
+		return virtual
+	}
+	return out
+}
+
+// reannounceMDNS periodically broadcasts unsolicited mDNS responses so nearby phones
+// discover the receiver even when firewalls drop incoming UDP 5353 queries.
+func reannounceMDNS(ctx context.Context, instance, host string, port int, txtVal string, ips []string, ifaces []net.Interface) {
+	svcName := protocol.ServiceType + ".local."
+	instFQDN := instance + "." + svcName
+	hostFQDN := host + ".local."
+
+	msg := new(dns.Msg)
+	msg.Response = true
+	msg.Authoritative = true
+	msg.Answer = []dns.RR{
+		&dns.PTR{
+			Hdr: dns.RR_Header{Name: svcName, Rrtype: dns.TypePTR, Class: dns.ClassINET, Ttl: 120},
+			Ptr: instFQDN,
+		},
+		&dns.SRV{
+			Hdr:      dns.RR_Header{Name: instFQDN, Rrtype: dns.TypeSRV, Class: dns.ClassINET | 0x8000, Ttl: 120},
+			Priority: 0,
+			Weight:   0,
+			Port:     uint16(port),
+			Target:   hostFQDN,
+		},
+		&dns.TXT{
+			Hdr: dns.RR_Header{Name: instFQDN, Rrtype: dns.TypeTXT, Class: dns.ClassINET | 0x8000, Ttl: 120},
+			Txt: []string{"n=" + txtVal},
+		},
+	}
+	for _, s := range ips {
+		ip := net.ParseIP(s)
+		if ip == nil {
+			continue
+		}
+		if ip4 := ip.To4(); ip4 != nil {
+			msg.Extra = append(msg.Extra, &dns.A{
+				Hdr: dns.RR_Header{Name: hostFQDN, Rrtype: dns.TypeA, Class: dns.ClassINET | 0x8000, Ttl: 120},
+				A:   ip4,
+			})
+		} else {
+			msg.Extra = append(msg.Extra, &dns.AAAA{
+				Hdr:  dns.RR_Header{Name: hostFQDN, Rrtype: dns.TypeAAAA, Class: dns.ClassINET | 0x8000, Ttl: 120},
+				AAAA: ip,
+			})
+		}
+	}
+	pkt, err := msg.Pack()
+	if err != nil {
+		return
+	}
+
+	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	if err != nil {
+		return
+	}
+	defer udpConn.Close()
+	pc := ipv4.NewPacketConn(udpConn)
+	dst := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
+
+	send := func() {
+		if len(ifaces) == 0 {
+			_, _ = udpConn.WriteToUDP(pkt, dst)
+			return
+		}
+		for _, ifi := range ifaces {
+			_, _ = pc.WriteTo(pkt, &ipv4.ControlMessage{IfIndex: ifi.Index}, dst)
+		}
+	}
+
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	send()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			send()
+		}
+	}
 }
 
 func primaryOutboundIP() net.IP {

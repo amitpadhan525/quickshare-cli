@@ -35,12 +35,13 @@ type OutboundRequest struct {
 }
 
 type outgoingFile struct {
-	path      string
-	name      string
-	size      int64
-	mimeType  string
-	fileType  sharing.FileMetadata_Type
-	payloadID int64
+	path         string
+	name         string
+	size         int64
+	mimeType     string
+	fileType     sharing.FileMetadata_Type
+	payloadID    int64
+	attachmentID int64
 }
 
 // SendOutbound executes a Quick Share client/sender session over conn.
@@ -82,12 +83,13 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 			name := SanitizeFilename(filepath.Base(p))
 			mimeType := DetectMimeType(p)
 			outFiles = append(outFiles, outgoingFile{
-				path:      p,
-				name:      name,
-				size:      st.Size(),
-				mimeType:  mimeType,
-				fileType:  DetectFileType(p, mimeType),
-				payloadID: randomInt64(),
+				path:         p,
+				name:         name,
+				size:         st.Size(),
+				mimeType:     mimeType,
+				fileType:     DetectFileType(p, mimeType),
+				payloadID:    randomInt64(),
+				attachmentID: randomInt64(),
 			})
 			totalBytes += st.Size()
 		}
@@ -105,6 +107,18 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 
 	ver := connections.OfflineFrame_V1
 	ft := connections.V1Frame_CONNECTION_REQUEST
+	connMode := connections.ConnectionRequestFrame_LEGACY
+	kaInterval := int32(keepAliveInterval / time.Millisecond)
+	kaTimeout := int32(30000)
+	supports5G := true
+	apFreq := int32(-1)
+	medMeta := &connections.MediumMetadata{
+		Supports_5Ghz: &supports5G,
+		ApFrequency:   &apFreq,
+	}
+	if ip4 := localIPv4(conn); len(ip4) == 4 {
+		medMeta.IpAddress = ip4
+	}
 	mediums := []connections.ConnectionRequestFrame_Medium{
 		connections.ConnectionRequestFrame_WIFI_LAN,
 	}
@@ -120,10 +134,14 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 		V1: &connections.V1Frame{
 			Type: &ft,
 			ConnectionRequest: &connections.ConnectionRequestFrame{
-				EndpointId:   &req.LocalEndpointID,
-				EndpointName: &req.LocalName,
-				EndpointInfo: epInfoBytes,
-				Mediums:      mediums,
+				EndpointId:              &req.LocalEndpointID,
+				EndpointName:            &req.LocalName,
+				EndpointInfo:            epInfoBytes,
+				Mediums:                 mediums,
+				MediumMetadata:          medMeta,
+				KeepAliveIntervalMillis: &kaInterval,
+				KeepAliveTimeoutMillis:  &kaTimeout,
+				ConnectionMode:          &connMode,
 			},
 		},
 	}
@@ -258,6 +276,7 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	sType := sharing.V1Frame_INTRODUCTION
 	intro := &sharing.IntroductionFrame{}
 	textPayloadID := randomInt64()
+	textAttachmentID := randomInt64()
 
 	if isText {
 		tt := sharing.TextMetadata_TEXT
@@ -273,6 +292,7 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 				TextTitle: &title,
 				Size:      &sz,
 				PayloadId: &textPayloadID,
+				Id:        &textAttachmentID,
 			},
 		}
 	} else {
@@ -284,6 +304,7 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 				PayloadId: &f.payloadID,
 				Size:      &f.size,
 				MimeType:  &f.mimeType,
+				Id:        &f.attachmentID,
 			})
 		}
 	}

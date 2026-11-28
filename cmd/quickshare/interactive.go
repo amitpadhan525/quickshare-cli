@@ -116,28 +116,32 @@ func interactiveSendFlow(ctx context.Context, appCfg config.Config) (bool, error
 			continue
 		}
 
+		var sendErr error
 		if qrMode {
 			cfg.useQR = true
 			cfg.timeout = time.Duration(appCfg.QRTimeoutSeconds) * time.Second
-			if err := executeSend(ctx, cfg); err != nil {
-				if ctx.Err() != nil {
-					return false, ctx.Err()
-				}
-				fmt.Fprintf(os.Stderr, "Transfer failed: %v\n", err)
-			}
+			sendErr = executeSend(ctx, cfg)
 		} else {
 			fmt.Printf("Connecting to %q (%s, ID: %s, via %s)...\n", peer.Name, peer.DeviceType, peer.EndpointID, peer.TransportLabel())
-			if err := sendToPeer(ctx, endpointID, cfg, peer, nil); err != nil {
-				if ctx.Err() != nil {
-					return false, ctx.Err()
-				}
-				fmt.Fprintf(os.Stderr, "Transfer failed: %v\n", err)
-			}
+			sendErr = sendToPeer(ctx, endpointID, cfg, peer, nil)
+		}
+		if sendErr != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+
+		menuTitle := "Transfer Complete"
+		menuSub := "Choose what to do next"
+		if sendErr != nil {
+			menuTitle = "Transfer Failed"
+			menuSub = "Error: " + sendErr.Error()
+			fmt.Fprintf(os.Stderr, "Transfer failed: %v\n", sendErr)
+		} else if peer.Name != "" {
+			menuSub = fmt.Sprintf("Sent successfully to %q", peer.Name)
 		}
 
 		next, err := tui.SelectMenu(ctx,
-			"Send Finished",
-			"Choose what to do next",
+			menuTitle,
+			menuSub,
 			[]tui.MenuOption{
 				{Key: "1", Label: "Send another", Value: "again"},
 				{Key: "2", Label: "Main menu", Value: "main"},
