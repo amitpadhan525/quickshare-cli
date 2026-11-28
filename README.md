@@ -27,7 +27,16 @@ Cross-platform **Quick Share** CLI written in Go for **Linux** and **Windows 11*
 yay -S quickshare-cli
 ```
 
-### Debian / Ubuntu (`.deb`)
+### Debian / Ubuntu (APT repository — recommended)
+
+```bash
+curl -fsSL https://amitpadhan525.github.io/quickshare-cli/quickshare-cli.gpg | sudo tee /usr/share/keyrings/quickshare-cli.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/quickshare-cli.gpg] https://amitpadhan525.github.io/quickshare-cli stable main" | sudo tee /etc/apt/sources.list.d/quickshare-cli.list
+sudo apt update
+sudo apt install quickshare-cli
+```
+
+### Debian / Ubuntu (`.deb` file)
 
 Download the `.deb` from [GitHub Releases](https://github.com/amitpadhan525/quickshare-cli/releases) and install:
 

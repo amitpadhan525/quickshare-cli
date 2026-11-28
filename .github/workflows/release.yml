@@ -14,6 +14,7 @@ on:
 
 permissions:
   contents: write
+  pages: write
 
 jobs:
   release:
@@ -131,6 +132,88 @@ jobs:
             dist/quickshare-cli_*.deb
             dist/quickshare-cli-*.AppImage
             dist/SHA256SUMS.txt
+
+      - name: Upload .deb artifacts for APT repository
+        if: steps.meta.outputs.should_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: deb-packages
+          path: dist/quickshare-cli_*.deb
+
+  apt:
+    needs: release
+    if: needs.release.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main for packaging scripts
+        uses: actions/checkout@v4
+
+      - name: Download .deb artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: deb-packages
+          path: /tmp/debs
+
+      - name: Install APT tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils gnupg
+
+      - name: Checkout or initialize gh-pages
+        run: |
+          git fetch origin gh-pages:refs/remotes/origin/gh-pages || true
+          mkdir -p /tmp/gh-pages
+          if git show-ref --verify --quiet refs/remotes/origin/gh-pages; then
+            git worktree add /tmp/gh-pages origin/gh-pages
+            cd /tmp/gh-pages
+            git checkout -B gh-pages
+          else
+            git worktree add --orphan -b gh-pages /tmp/gh-pages
+          fi
+
+      - name: Update APT repository and sign metadata
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          VER: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$APT_GPG_PRIVATE_KEY" ]]; then
+            echo "APT_GPG_PRIVATE_KEY secret is not configured; cannot sign APT repository." >&2
+            exit 1
+          fi
+
+          GNUPGHOME="$(mktemp -d)"
+          chmod 700 "$GNUPGHOME"
+          export GNUPGHOME
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+
+          mkdir -p /tmp/gh-pages/pool/main/q/quickshare-cli
+          cp -f /tmp/debs/*.deb /tmp/gh-pages/pool/main/q/quickshare-cli/
+
+          bash packaging/apt/build-apt-repo.sh /tmp/gh-pages "$VER"
+
+          cd /tmp/gh-pages
+          git config user.name "amitpadhan525"
+          git config user.email "amitpadhan525@gmail.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "APT repository already up to date for ${VER}."
+            exit 0
+          fi
+          git commit -m "Publish quickshare-cli ${VER} to APT repository"
+          git push origin gh-pages
+
+      - name: Ensure GitHub Pages serves gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api "repos/${{ github.repository }}/pages" >/dev/null 2>&1; then
+            gh api --method POST "repos/${{ github.repository }}/pages" \
+              -f "source[branch]=gh-pages" \
+              -f "source[path]=/" || true
+          fi
 
   aur:
     needs: release
