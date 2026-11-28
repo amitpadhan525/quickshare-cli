@@ -11,6 +11,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // FileManagerResult captures the user's choice from the terminal file manager.
@@ -451,21 +452,25 @@ func (m *fmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *fmModel) View() string {
 	m.rowEntries = make(map[int]int)
 	var lines []string
+	maxW := m.width
+	if maxW <= 0 {
+		maxW = 80
+	}
 
 	selCount := len(m.selected)
 	// Row 0
-	lines = append(lines, titleStyle.Render("Quick Share — Terminal File Manager"))
+	lines = append(lines, ansi.Truncate(titleStyle.Render("Quick Share — Terminal File Manager"), maxW, ""))
 	// Row 1
-	lines = append(lines, fmt.Sprintf("%s  %s",
+	lines = append(lines, ansi.Truncate(fmt.Sprintf("%s  %s",
 		subStyle.Render("Folder: "+m.cwd),
 		okStyle.Render(fmt.Sprintf("[Selected: %d]", selCount)),
-	))
+	), maxW, "..."))
 	// Row 2: clickable toolbar with exact X hit ranges
 	toolbar, hits := m.renderToolbar(selCount)
 	m.toolbarHits = hits
-	lines = append(lines, toolbar)
+	lines = append(lines, ansi.Truncate(toolbar, maxW, ""))
 	// Row 3
-	lines = append(lines, subStyle.Render(strings.Repeat("─", minInt(maxInt(40, m.width), 96))))
+	lines = append(lines, subStyle.Render(strings.Repeat("─", minInt(maxInt(32, maxW), 96))))
 
 	// Rows 4 .. 4+lh-1
 	lh := m.listHeight()
@@ -491,17 +496,20 @@ func (m *fmModel) View() string {
 		} else if ent.isDir {
 			label = fmt.Sprintf("[DIR] %s/", ent.name)
 		} else {
-			label = fmt.Sprintf("%-42s %10s", truncateLabel(ent.name, 42), formatSize(ent.size))
+			nameW := maxInt(18, minInt(42, maxW-22))
+			label = fmt.Sprintf("%-*s %10s", nameW, truncateLabel(ent.name, nameW), formatSize(ent.size))
 		}
 
 		lineText := fmt.Sprintf(" %s %s", mark, label)
+		var rendered string
 		if i == m.cursor {
-			lines = append(lines, activeStyle.Render(lineText))
+			rendered = activeStyle.Render(lineText)
 		} else if m.selected[ent.fullPath] {
-			lines = append(lines, okStyle.Render(lineText))
+			rendered = okStyle.Render(lineText)
 		} else {
-			lines = append(lines, normalStyle.Render(lineText))
+			rendered = normalStyle.Render(lineText)
 		}
+		lines = append(lines, ansi.Truncate(rendered, maxW, "..."))
 	}
 	for len(lines) < 4+lh {
 		lines = append(lines, "")
@@ -509,20 +517,20 @@ func (m *fmModel) View() string {
 
 	// Footer
 	if m.filterMode {
-		lines = append(lines, keyStyle.Render("Filter: "+m.filter+"▌")+"  "+subStyle.Render("(Enter: keep, Esc: clear)"))
+		lines = append(lines, ansi.Truncate(keyStyle.Render("Filter: "+m.filter+"▌")+"  "+subStyle.Render("(Enter: keep, Esc: clear)"), maxW, "..."))
 	} else if m.statusMsg != "" {
 		if m.statusIsErr {
-			lines = append(lines, errStyle.Render(m.statusMsg))
+			lines = append(lines, ansi.Truncate(errStyle.Render(m.statusMsg), maxW, "..."))
 		} else {
-			lines = append(lines, okStyle.Render(m.statusMsg))
+			lines = append(lines, ansi.Truncate(okStyle.Render(m.statusMsg), maxW, "..."))
 		}
 	} else if m.filter != "" {
-		lines = append(lines, subStyle.Render(fmt.Sprintf("Active filter: %q (Esc to clear)", m.filter)))
+		lines = append(lines, ansi.Truncate(subStyle.Render(fmt.Sprintf("Active filter: %q (Esc to clear)", m.filter)), maxW, "..."))
 	} else {
-		lines = append(lines, subStyle.Render("Click folder to open, click file to check/uncheck (double-click or Enter to send)."))
+		lines = append(lines, ansi.Truncate(subStyle.Render("Click folder to open, click file to check/uncheck (double-click or Enter to send)."), maxW, "..."))
 	}
 
-	lines = append(lines, subStyle.Render("Keys: Space=select  Enter=open/send  s=send selected  /=filter  .=hidden  t=text  u=url  0=exit"))
+	lines = append(lines, ansi.Truncate(subStyle.Render("Space=select  Enter=open/send  s=send  /=filter  .=hidden  t=text  u=url  0=exit"), maxW, "..."))
 	return strings.Join(lines, "\n")
 }
 
@@ -533,14 +541,14 @@ func (m *fmModel) renderToolbar(selCount int) (string, []buttonHit) {
 		primary bool
 	}
 	specs := []spec{
-		{label: fmt.Sprintf(" Send (%d) ", selCount), action: "send", primary: true},
-		{label: " .. Up ", action: "up"},
-		{label: " Hidden ", action: "hidden"},
-		{label: " / Filter ", action: "filter"},
-		{label: " t:Text ", action: "text"},
-		{label: " u:URL ", action: "url"},
-		{label: " p:Path ", action: "path"},
-		{label: " 0:Exit ", action: "exit"},
+		{label: fmt.Sprintf("Send(%d)", selCount), action: "send", primary: true},
+		{label: "..Up", action: "up"},
+		{label: "Dot", action: "hidden"},
+		{label: "/Find", action: "filter"},
+		{label: "t:Text", action: "text"},
+		{label: "u:URL", action: "url"},
+		{label: "p:Path", action: "path"},
+		{label: "0:Exit", action: "exit"},
 	}
 
 	var parts []string

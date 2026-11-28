@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/term"
 )
 
@@ -41,11 +42,13 @@ var (
 type menuModel struct {
 	title    string
 	subtitle string
+	details  []string
 	options  []MenuOption
 	cursor   int
 	chosen   string
 	canceled bool
 	lineMap  map[int]int // terminal Y row -> option index
+	width    int
 	height   int
 }
 
@@ -54,6 +57,7 @@ func (m *menuModel) Init() tea.Cmd { return nil }
 func (m *menuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		m.width = msg.Width
 		m.height = msg.Height
 	case tea.KeyMsg:
 		switch msg.Type {
@@ -121,10 +125,17 @@ func (m *menuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *menuModel) View() string {
 	m.lineMap = make(map[int]int)
 	var lines []string
+	maxW := m.width
+	if maxW <= 0 {
+		maxW = 80
+	}
 
-	lines = append(lines, titleStyle.Render(m.title))
+	lines = append(lines, ansi.Truncate(titleStyle.Render(m.title), maxW, ""))
 	if m.subtitle != "" {
-		lines = append(lines, subStyle.Render(m.subtitle))
+		lines = append(lines, ansi.Truncate(subStyle.Render(m.subtitle), maxW, "..."))
+	}
+	for _, d := range m.details {
+		lines = append(lines, ansi.Truncate(normalStyle.Render(d), maxW, "..."))
 	}
 	lines = append(lines, "")
 
@@ -140,15 +151,17 @@ func (m *menuModel) View() string {
 		if opt.Desc != "" {
 			text += "  " + opt.Desc
 		}
+		var rendered string
 		if i == m.cursor {
-			lines = append(lines, activeStyle.Render(text))
+			rendered = activeStyle.Render(text)
 		} else {
-			lines = append(lines, normalStyle.Render(text))
+			rendered = normalStyle.Render(text)
 		}
+		lines = append(lines, ansi.Truncate(rendered, maxW, "..."))
 	}
 
 	lines = append(lines, "")
-	lines = append(lines, subStyle.Render("Click an option, press its number/key (no Enter needed), or use ↑/↓ + Enter."))
+	lines = append(lines, ansi.Truncate(subStyle.Render("Click an option, press its number/key (no Enter needed), or ↑/↓ + Enter."), maxW, "..."))
 	return strings.Join(lines, "\n") + "\n"
 }
 
@@ -202,7 +215,7 @@ func SelectMenu(ctx context.Context, title, subtitle string, options []MenuOptio
 }
 
 // ConfirmTransfer prompts for Yes/No with single-key + clickable buttons in TTY mode.
-func ConfirmTransfer(ctx context.Context, headerLines []string, fallbackRead func(string) (string, error)) (bool, error) {
+func ConfirmTransfer(ctx context.Context, title string, detailLines []string, fallbackRead func(string) (string, error)) (bool, error) {
 	if !IsTTY() {
 		line, err := fallbackRead("Accept transfer? [y/N]: ")
 		if err != nil {
@@ -215,17 +228,25 @@ func ConfirmTransfer(ctx context.Context, headerLines []string, fallbackRead fun
 		return ans == "y" || ans == "yes" || ans == "1", nil
 	}
 
-	choice, err := SelectMenu(ctx,
-		"Incoming Quick Share Transfer",
-		strings.Join(headerLines, " | "),
-		[]MenuOption{
+	m := &menuModel{
+		title:   "Incoming Quick Share Transfer",
+		subtitle: title,
+		details: detailLines,
+		options: []MenuOption{
 			{Key: "y", Aliases: []string{"1"}, Label: "Accept Transfer", Desc: "(or press 1 / Enter)", Value: "accept"},
 			{Key: "n", Aliases: []string{"0"}, Label: "Reject Transfer", Desc: "(or press 0 / Esc)", Value: "reject"},
 		},
-		fallbackRead,
-	)
+		lineMap: make(map[int]int),
+		width:   80,
+	}
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
+	finalModel, err := p.Run()
 	if err != nil {
 		return false, err
 	}
-	return choice == "accept", nil
+	res := finalModel.(*menuModel)
+	if res.canceled {
+		return false, nil
+	}
+	return res.chosen == "accept", nil
 }

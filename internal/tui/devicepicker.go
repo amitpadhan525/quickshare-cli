@@ -9,6 +9,7 @@ import (
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // DevicePickerResult holds the chosen target or navigation action.
@@ -18,15 +19,19 @@ type DevicePickerResult struct {
 }
 
 type peerFoundMsg discovery.Peer
-type scanDoneMsg struct{}
+type scanDoneMsg struct {
+	err error
+}
 type tickMsg time.Time
 
 type dpModel struct {
 	peers       []discovery.Peer
 	seen        map[string]int
 	scanning    bool
+	scanErr     string
 	events      <-chan tea.Msg
 	cursor      int
+	width       int
 	rowMap      map[int]int
 	toolbarHits []buttonHit
 	numBuf      string
@@ -46,14 +51,14 @@ func PickDevice(ctx context.Context, selfID string, scanDur time.Duration) (Devi
 	defer cancel()
 
 	go func() {
-		_ = discovery.Browse(scanCtx, selfID, func(peer discovery.Peer) {
+		bErr := discovery.Browse(scanCtx, selfID, func(peer discovery.Peer) {
 			select {
 			case events <- peerFoundMsg(peer):
 			case <-scanCtx.Done():
 			}
 		})
 		select {
-		case events <- scanDoneMsg{}:
+		case events <- scanDoneMsg{err: bErr}:
 		case <-ctx.Done():
 		}
 	}()
@@ -63,6 +68,7 @@ func PickDevice(ctx context.Context, selfID string, scanDur time.Duration) (Devi
 		events:   events,
 		seen:     make(map[string]int),
 		rowMap:   make(map[int]int),
+		width:    80,
 	}
 
 	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
@@ -115,6 +121,8 @@ func (m *dpModel) selectPeer(idx int) (tea.Model, tea.Cmd) {
 
 func (m *dpModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
 	case tickMsg:
 		if m.scanning {
 			m.spinnerIdx = (m.spinnerIdx + 1) % 4
@@ -131,6 +139,9 @@ func (m *dpModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, waitDeviceEvent(m.events)
 	case scanDoneMsg:
 		m.scanning = false
+		if msg.err != nil {
+			m.scanErr = msg.err.Error()
+		}
 
 	case tea.KeyMsg:
 		switch msg.Type {
@@ -212,24 +223,30 @@ func (m *dpModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *dpModel) View() string {
 	m.rowMap = make(map[int]int)
 	var lines []string
+	maxW := m.width
+	if maxW <= 0 {
+		maxW = 80
+	}
 
 	spinFrames := []string{"|", "/", "-", "\\"}
 	status := okStyle.Render("Scan complete")
 	if m.scanning {
 		status = keyStyle.Render(fmt.Sprintf("Scanning LAN %s", spinFrames[m.spinnerIdx]))
 	}
-	lines = append(lines, titleStyle.Render("Quick Share — Select Target Device"))
-	lines = append(lines, fmt.Sprintf("%s  %s", status, subStyle.Render(fmt.Sprintf("(%d found)", len(m.peers)))))
+	lines = append(lines, ansi.Truncate(titleStyle.Render("Quick Share — Select Target Device"), maxW, ""))
+	lines = append(lines, ansi.Truncate(fmt.Sprintf("%s  %s", status, subStyle.Render(fmt.Sprintf("(%d found)", len(m.peers)))), maxW, "..."))
 	toolbar, hits := m.renderToolbar()
 	m.toolbarHits = hits
-	lines = append(lines, toolbar)
+	lines = append(lines, ansi.Truncate(toolbar, maxW, ""))
 	lines = append(lines, "")
 
 	if len(m.peers) == 0 {
-		if m.scanning {
-			lines = append(lines, subStyle.Render("  Listening for Quick Share devices... (devices appear immediately when found)"))
+		if m.scanErr != "" {
+			lines = append(lines, ansi.Truncate(errStyle.Render("  Scan error: "+m.scanErr), maxW, "..."))
+		} else if m.scanning {
+			lines = append(lines, ansi.Truncate(subStyle.Render("  Listening for Quick Share devices... (appear immediately when found)"), maxW, "..."))
 		} else {
-			lines = append(lines, errStyle.Render("  No Quick Share devices found. Ensure receiver is on same Wi-Fi & visible to Everyone, or click [q:QR Code]."))
+			lines = append(lines, ansi.Truncate(errStyle.Render("  No Quick Share devices found. Ensure receiver is visible to Everyone, or click [q:QR Code]."), maxW, "..."))
 		}
 	} else {
 		for i, p := range m.peers {
@@ -243,17 +260,19 @@ func (m *dpModel) View() string {
 			if i == m.cursor {
 				prefix = "▸ "
 			}
-			text := fmt.Sprintf("%s[%d] %-24s (%s, ID: %s, %v)", prefix, i+1, name, p.DeviceType, p.EndpointID, p.Addrs())
+			text := fmt.Sprintf("%s[%d] %-20s (%s, ID: %s, %v)", prefix, i+1, name, p.DeviceType, p.EndpointID, p.Addrs())
+			var rendered string
 			if i == m.cursor {
-				lines = append(lines, activeStyle.Render(text))
+				rendered = activeStyle.Render(text)
 			} else {
-				lines = append(lines, normalStyle.Render(text))
+				rendered = normalStyle.Render(text)
 			}
+			lines = append(lines, ansi.Truncate(rendered, maxW, "..."))
 		}
 	}
 
 	lines = append(lines, "")
-	lines = append(lines, subStyle.Render("Click a device or press its number (no Enter needed). r=rescan  q=QR code  b=back  0=exit"))
+	lines = append(lines, ansi.Truncate(subStyle.Render("Click a device or press its number (no Enter). r=rescan q=QR b=back 0=exit"), maxW, "..."))
 	return strings.Join(lines, "\n") + "\n"
 }
 

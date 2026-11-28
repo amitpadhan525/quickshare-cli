@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -158,6 +159,9 @@ func chooseSendPayload(ctx context.Context, appCfg config.Config) (cfg sendConfi
 		if fmErr != nil {
 			return sendConfig{}, false, false, fmErr
 		}
+		if len(res.Files) > 0 {
+			startDir = filepath.Dir(res.Files[0])
+		}
 		switch res.Action {
 		case "exit":
 			return sendConfig{}, false, true, nil
@@ -183,47 +187,75 @@ func chooseSendPayload(ctx context.Context, appCfg config.Config) (cfg sendConfi
 				files:      files,
 			}, false, false, nil
 		case "text":
-			txt, pErr := promptLine(ctx, "Enter text to send (b=back, 0=exit): ")
+			pRes, pErr := tui.PromptText(ctx,
+				"Send Text Snippet",
+				"Type text to share with the receiving device",
+				"Enter message...",
+				func(p string) (string, error) { return promptLine(ctx, p) },
+			)
 			if pErr != nil {
 				return sendConfig{}, false, false, pErr
 			}
-			if txt == "0" {
+			if pRes.Action == "exit" {
 				return sendConfig{}, false, true, nil
 			}
-			if strings.EqualFold(txt, "b") || txt == "" {
+			if pRes.Action == "back" || strings.TrimSpace(pRes.Value) == "" {
 				continue
 			}
 			return sendConfig{
 				localName:  appCfg.DeviceName,
 				devTypeStr: appCfg.DeviceType,
-				text:       txt,
+				text:       strings.TrimSpace(pRes.Value),
 			}, false, false, nil
 		case "url":
-			u, pErr := promptLine(ctx, "Enter URL to send (b=back, 0=exit): ")
+			pRes, pErr := tui.PromptText(ctx,
+				"Send URL",
+				"Type or paste a link (https://...)",
+				"https://...",
+				func(p string) (string, error) { return promptLine(ctx, p) },
+			)
 			if pErr != nil {
 				return sendConfig{}, false, false, pErr
 			}
-			if u == "0" {
+			if pRes.Action == "exit" {
 				return sendConfig{}, false, true, nil
 			}
-			if strings.EqualFold(u, "b") || u == "" {
+			if pRes.Action == "back" || strings.TrimSpace(pRes.Value) == "" {
 				continue
 			}
 			return sendConfig{
 				localName:  appCfg.DeviceName,
 				devTypeStr: appCfg.DeviceType,
-				text:       u,
+				text:       strings.TrimSpace(pRes.Value),
 				textIsURL:  true,
 			}, false, false, nil
 		case "path":
-			cfg, back, exit, pErr := promptSendPayload(ctx, appCfg)
-			if pErr != nil || exit {
-				return cfg, false, exit, pErr
+			pRes, pErr := tui.PromptText(ctx,
+				"Send File / Folder Path",
+				"Type or paste one or more file/folder paths",
+				"~/quickshare/photo.jpg",
+				func(p string) (string, error) { return promptLine(ctx, p) },
+			)
+			if pErr != nil {
+				return sendConfig{}, false, false, pErr
 			}
-			if back {
+			if pRes.Action == "exit" {
+				return sendConfig{}, false, true, nil
+			}
+			if pRes.Action == "back" || strings.TrimSpace(pRes.Value) == "" {
 				continue
 			}
-			return cfg, false, false, nil
+			inputs := splitInputPaths(pRes.Value)
+			files, fErr := collectFiles(inputs)
+			if fErr != nil || len(files) == 0 {
+				fmt.Fprintf(os.Stderr, "Invalid path: %v\n", fErr)
+				continue
+			}
+			return sendConfig{
+				localName:  appCfg.DeviceName,
+				devTypeStr: appCfg.DeviceType,
+				files:      files,
+			}, false, false, nil
 		}
 	}
 }
@@ -452,11 +484,22 @@ func interactiveSettingsFlow(ctx context.Context, appCfg *config.Config, cfgPath
 			return nil
 		}
 
-		val, err := promptLine(ctx, fmt.Sprintf("New value for %s: ", sel))
+		pRes, err := tui.PromptText(ctx,
+			"Update Setting: "+sel,
+			"Config file: "+cfgPath,
+			"Enter new value...",
+			func(p string) (string, error) { return promptLine(ctx, p) },
+		)
 		if err != nil {
 			return err
 		}
-		if err := appCfg.Set(sel, val); err != nil {
+		if pRes.Action == "exit" {
+			return nil
+		}
+		if pRes.Action == "back" {
+			continue
+		}
+		if err := appCfg.Set(sel, pRes.Value); err != nil {
 			fmt.Fprintf(os.Stderr, "Invalid value: %v\n", err)
 			continue
 		}

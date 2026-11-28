@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/amitpadhan525/quickshare-cli/internal/session"
 )
@@ -16,26 +17,32 @@ type stdinLine struct {
 	err  error
 }
 
-var stdinLines = startStdinReader()
+var (
+	stdinOnce  sync.Once
+	stdinLines <-chan stdinLine
+)
 
-func startStdinReader() <-chan stdinLine {
-	ch := make(chan stdinLine)
-	go func() {
-		reader := bufio.NewReader(os.Stdin)
-		for {
-			line, err := reader.ReadString('\n')
-			if err == io.EOF && len(line) > 0 {
-				ch <- stdinLine{text: strings.TrimSpace(line), err: nil}
-				ch <- stdinLine{err: io.EOF}
-				return
+func getStdinLines() <-chan stdinLine {
+	stdinOnce.Do(func() {
+		ch := make(chan stdinLine)
+		go func() {
+			reader := bufio.NewReader(os.Stdin)
+			for {
+				line, err := reader.ReadString('\n')
+				if err == io.EOF && len(line) > 0 {
+					ch <- stdinLine{text: strings.TrimSpace(line), err: nil}
+					ch <- stdinLine{err: io.EOF}
+					return
+				}
+				ch <- stdinLine{text: strings.TrimSpace(line), err: err}
+				if err != nil {
+					return
+				}
 			}
-			ch <- stdinLine{text: strings.TrimSpace(line), err: err}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	return ch
+		}()
+		stdinLines = ch
+	})
+	return stdinLines
 }
 
 func humanBytes(n int64) string {
@@ -51,13 +58,15 @@ func humanBytes(n int64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
+// promptLine reads a line in non-TTY / piped fallback mode.
 func promptLine(ctx context.Context, prompt string) (string, error) {
 	fmt.Print(prompt)
+	ch := getStdinLines()
 	select {
 	case <-ctx.Done():
 		fmt.Println()
 		return "", ctx.Err()
-	case res, ok := <-stdinLines:
+	case res, ok := <-ch:
 		if !ok {
 			return "", io.EOF
 		}

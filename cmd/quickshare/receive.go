@@ -129,16 +129,18 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 						fmt.Println("  Auto-accepting transfer...")
 						return true, nil
 					}
-					summary := []string{
-						fmt.Sprintf("From: %s (%s)", offer.Remote.Name, offer.Remote.DeviceType),
-						fmt.Sprintf("PIN: %s", offer.PinCode),
-					}
+					senderHeader := fmt.Sprintf("From: %q (%s, ID: %s)  |  PIN: %s",
+						offer.Remote.Name, offer.Remote.DeviceType, offer.Remote.EndpointID, offer.PinCode)
+					var details []string
 					if offer.IsText {
-						summary = append(summary, fmt.Sprintf("%s: %s", offer.TextType, offer.TextTitle))
+						details = append(details, fmt.Sprintf("Type: %s (%s)", offer.TextType, offer.TextTitle))
 					} else {
-						summary = append(summary, fmt.Sprintf("%d file(s)", len(offer.Files)))
+						details = append(details, fmt.Sprintf("Files (%d) -> %s:", len(offer.Files), resolvedDir))
+						for _, f := range offer.Files {
+							details = append(details, fmt.Sprintf("  - %s (%s)", f.Name, humanBytes(f.Size)))
+						}
 					}
-					return tui.ConfirmTransfer(consentCtx, summary, func(p string) (string, error) {
+					return tui.ConfirmTransfer(consentCtx, senderHeader, details, func(p string) (string, error) {
 						return promptLine(consentCtx, p)
 					})
 				},
