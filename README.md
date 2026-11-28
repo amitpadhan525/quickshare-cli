@@ -30,8 +30,8 @@ yay -S quickshare-cli
 ### Debian / Ubuntu (APT repository — recommended)
 
 ```bash
-curl -fsSL https://amitpadhan525.github.io/quickshare-cli/quickshare-cli.gpg | sudo tee /usr/share/keyrings/quickshare-cli.gpg >/dev/null
-echo "deb [signed-by=/usr/share/keyrings/quickshare-cli.gpg] https://amitpadhan525.github.io/quickshare-cli stable main" | sudo tee /etc/apt/sources.list.d/quickshare-cli.list
+curl -fsSL https://amitpadhan525.me/quickshare-cli/quickshare-cli.gpg | sudo tee /usr/share/keyrings/quickshare-cli.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/quickshare-cli.gpg] https://amitpadhan525.me/quickshare-cli stable main" | sudo tee /etc/apt/sources.list.d/quickshare-cli.list
 sudo apt update
 sudo apt install quickshare-cli
 ```

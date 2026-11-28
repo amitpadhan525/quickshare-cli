@@ -60,8 +60,8 @@ cat > index.html <<EOF
   <h1>quickshare-cli APT Repository</h1>
   <p>Ubuntu / Debian APT repository for <a href="https://github.com/amitpadhan525/quickshare-cli">quickshare-cli</a>${LATEST_VER:+ (latest: <code>${LATEST_VER}</code>)}.</p>
   <h2>Install on Ubuntu / Debian (amd64 &amp; arm64)</h2>
-  <pre><code>curl -fsSL https://amitpadhan525.github.io/quickshare-cli/quickshare-cli.gpg | sudo tee /usr/share/keyrings/quickshare-cli.gpg &gt;/dev/null
-echo "deb [signed-by=/usr/share/keyrings/quickshare-cli.gpg] https://amitpadhan525.github.io/quickshare-cli stable main" | sudo tee /etc/apt/sources.list.d/quickshare-cli.list
+  <pre><code>curl -fsSL https://amitpadhan525.me/quickshare-cli/quickshare-cli.gpg | sudo tee /usr/share/keyrings/quickshare-cli.gpg &gt;/dev/null
+echo "deb [signed-by=/usr/share/keyrings/quickshare-cli.gpg] https://amitpadhan525.me/quickshare-cli stable main" | sudo tee /etc/apt/sources.list.d/quickshare-cli.list
 sudo apt update
 sudo apt install quickshare-cli</code></pre>
 </body>
