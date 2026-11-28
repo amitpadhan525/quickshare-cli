@@ -1,0 +1,51 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Sat, 28 Nov 2026 11:15:59 +0000
+Description: APT repository for quickshare-cli
+Label: quickshare-cli
+Origin: quickshare-cli
+Suite: stable
+MD5Sum:
+ 0489029e56d97f93ec5dd0cfb3301e24              205 Release
+ edf29a9d5e0cd40a7f8af91b478e82f3              690 main/binary-amd64/Packages
+ 8c1ede5aec59eaedc9913087d0d578a0              471 main/binary-amd64/Packages.gz
+ 431aac699ba9d75f67a1d532a5952bba              690 main/binary-arm64/Packages
+ 3528e66f723f21f06a50426209a2c598              474 main/binary-arm64/Packages.gz
+SHA1:
+ 9eca710b78b6cef8d3c281c10ed3bfba46c08538              205 Release
+ 033b6a93437345192991f4e9a01bcb9b2d519467              690 main/binary-amd64/Packages
+ 1d8c817d34abd7e137a2ef2b3dd588dabe4b2538              471 main/binary-amd64/Packages.gz
+ d7b5e8e0415ee5e11e115074615588f2ab9987ea              690 main/binary-arm64/Packages
+ fe04ed0f02c5fb5b56ebf87525c8a0601342159c              474 main/binary-arm64/Packages.gz
+SHA256:
+ 530f84e41ae0d6773dafd443d55918d108d0c873acc1a9732b56fd7b04833994              205 Release
+ d673db34e8b43adb88239007a998c889d4f3a2ea1440ac5217761070bbba4057              690 main/binary-amd64/Packages
+ a1a692a1daecbc916eaa3d03dfd7b24bad14f4075426fc903aa008c2323bbf94              471 main/binary-amd64/Packages.gz
+ 39a4cb2dba6d5c0154828367a1bf16630fa6674a84b8f9123d7509f3b102ca99              690 main/binary-arm64/Packages
+ 476d65a0040e0472c9a23bb05b5a8300a9ab2b2f120d85a832ece7c89097744d              474 main/binary-arm64/Packages.gz
+SHA512:
+ fe6c6ce1e3cbadca530532dd5908af7d5c11d16dc4c813d175ea3fa8b0e24d30f17ed0d9b4b5f11e74ffbc3a02371906c96dc4743a11287911d24ac968b1de9f              205 Release
+ 38f9d74d0f3f91caaeaa56f85a3c90e8974383e725ac304cf5a7e76d2a758bb5e90d35689f4941782c7705e41dc47d644fd877eedc842f46764abdb52ae2c4cd              690 main/binary-amd64/Packages
+ 5c87e4e625843f250d645632b38bf481bc5e9fba9774d4be4fc44793e824b0751b7e7e9f392ce629da72dc004cc1a3b970752ebe85aaa8e27a331accdcb2c85b              471 main/binary-amd64/Packages.gz
+ b984643e1910c059216cc2c187b844d742e249ca5ee872771a71ba712344641698063b46a06ed359bc9feda5f09aaea0ee00ef5177a6e9ae25c266257a2f029c              690 main/binary-arm64/Packages
+ c17a8c32b0cf2ef1bb9947d25626baa24fcb081f98162fdc9be6f1514874c4642ff304b5bb160f35967c89c8f5bacdcddf140873f22f4cf2d2c2c43c682340e0              474 main/binary-arm64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEERdTjAD+m7NGGINILJEv59otdIRYFAmsKt+8ACgkQJEv59otd
+IRbguhAAoCGXmvnWUl/qyc2JvJBmyjJlPp5ORIQmL6nRY3KJrUVs8xZNdzMit9LM
+bkVA6+MJersZOdxX6Rlw7W/hVIWZxy8W1xzLlEINFgEdUD5tiTvsiw9N4U6e8E2s
+jXp8jcTdStCopI31/INy3C+Wmp7UVil7ahSZRGCe5vL1RcGTy9uj2S5tGjLR0gKP
+QJK92aSy2l7/m/lcRF+OemcJU6j7iV8enVOQzIsgTcuBPoyrJQuFc8IXjZcxHQP7
+evvZYYWhdQPpDL3wvEZgZ4PJqSFzJmgkfStxks7WwbimOrS9e51OaK54OHbKAkrJ
+5FGW/F2pT/k8C91dR45nTxX5T15s4yOBL4l9eabQjBgLyGlTvle2xxtTlzqMto3o
+BSiCGW1iDPNx0EagfcsJhqtMZlp47w41m4BwJcA/T1sBhzrZlYrfdKePatAKFUU4
+LfnBaJl+BMOFTU3XR1FMlvYKUAPxoRtU9jM//GOxb0CxiX6X95Woeq5IV/I36kBQ
+EnCAAQY+H1DLruKZj10FShAbt+UlRPax/BlqDsEmywFCJBRuDjCgkp3jKstFVLTS
+1W7xRhb6uTYcL2grO93lKdNZkzRixz6z62VDDcSr+B7zMy3ESGksvk/wZVdpRprd
+EysdWCzwW1KAUJ3zswyRNLB0ZPuSoOW9obRwMasCoHqNZBo5SIo=
+=KJc6
+-----END PGP SIGNATURE-----

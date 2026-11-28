@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>quickshare-cli APT Repository</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 48px auto; padding: 0 20px; line-height: 1.6; color: #1f2937; }
+    pre { background: #111827; color: #f9fafb; padding: 14px 16px; border-radius: 8px; overflow-x: auto; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  </style>
+</head>
+<body>
+  <h1>quickshare-cli APT Repository</h1>
+  <p>Ubuntu / Debian APT repository for <a href="https://github.com/amitpadhan525/quickshare-cli">quickshare-cli</a> (latest: <code>0.1.4</code>).</p>
+  <h2>Install on Ubuntu / Debian (amd64 &amp; arm64)</h2>
+  <pre><code>curl -fsSL https://amitpadhan525.github.io/quickshare-cli/quickshare-cli.gpg | sudo tee /usr/share/keyrings/quickshare-cli.gpg &gt;/dev/null
+echo "deb [signed-by=/usr/share/keyrings/quickshare-cli.gpg] https://amitpadhan525.github.io/quickshare-cli stable main" | sudo tee /etc/apt/sources.list.d/quickshare-cli.list
+sudo apt update
+sudo apt install quickshare-cli</code></pre>
+</body>
+</html>
