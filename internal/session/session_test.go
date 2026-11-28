@@ -1,0 +1,212 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/amitpadhan525/quickshare-cli/internal/pb/sharing"
+	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
+)
+
+func TestSanitizeFilename(t *testing.T) {
+	cases := map[string]string{
+		"../../etc/passwd": "passwd",
+		`C:\foo\bar?.txt`:  "bar_.txt",
+		"..":               "unnamed_file",
+		"":                 "unnamed_file",
+		"report final.pdf": "report final.pdf",
+	}
+	for in, want := range cases {
+		if got := SanitizeFilename(in); got != want {
+			t.Fatalf("SanitizeFilename(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestEndToEndMultiFileTransfer(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+
+	// Create 1.2 MiB binary file + empty 0-byte file
+	bigData := make([]byte, 1200*1024)
+	if _, err := rand.Read(bigData); err != nil {
+		t.Fatal(err)
+	}
+	file1 := filepath.Join(srcDir, "payload.bin")
+	file2 := filepath.Join(srcDir, "empty.txt")
+	if err := os.WriteFile(file1, bigData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file2, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	serverConn, clientConn := net.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	var serverPin, clientPin string
+	var pinMu sync.Mutex
+	var received []FileItem
+
+	errCh := make(chan error, 2)
+	go func() {
+		errCh <- HandleInbound(ctx, serverConn, InboundCallbacks{
+			OutputDir: dstDir,
+			OnConsent: func(ctx context.Context, offer IncomingOffer) (bool, error) {
+				pinMu.Lock()
+				serverPin = offer.PinCode
+				pinMu.Unlock()
+				if offer.Remote.Name != "SenderLaptop" || offer.Remote.DeviceType != protocol.DeviceLaptop {
+					t.Errorf("unexpected remote device: %+v", offer.Remote)
+				}
+				return true, nil
+			},
+			OnFileDone: func(item FileItem) {
+				received = append(received, item)
+			},
+		})
+	}()
+
+	go func() {
+		errCh <- SendOutbound(ctx, clientConn, OutboundRequest{
+			LocalEndpointID: "Ab12",
+			LocalName:       "SenderLaptop",
+			LocalDeviceType: protocol.DeviceLaptop,
+			Files:           []string{file1, file2},
+			OnPinReady: func(pin string) {
+				pinMu.Lock()
+				clientPin = pin
+				pinMu.Unlock()
+			},
+		})
+	}()
+
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("session error: %v", err)
+		}
+	}
+
+	if clientPin == "" || clientPin != serverPin {
+		t.Fatalf("PIN mismatch: client=%q server=%q", clientPin, serverPin)
+	}
+	if len(received) != 2 {
+		t.Fatalf("expected 2 received files, got %d", len(received))
+	}
+
+	got1, err := os.ReadFile(filepath.Join(dstDir, "payload.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got1, bigData) {
+		t.Fatalf("received binary file content mismatch")
+	}
+
+	got2, err := os.ReadFile(filepath.Join(dstDir, "empty.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got2) != 0 {
+		t.Fatalf("expected empty file, got %d bytes", len(got2))
+	}
+}
+
+func TestEndToEndTextAndURLTransfer(t *testing.T) {
+	serverConn, clientConn := net.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var gotContent string
+	var gotType sharing.TextMetadata_Type
+	errCh := make(chan error, 2)
+
+	go func() {
+		errCh <- HandleInbound(ctx, serverConn, InboundCallbacks{
+			OutputDir: t.TempDir(),
+			OnConsent: func(ctx context.Context, offer IncomingOffer) (bool, error) {
+				return offer.IsText, nil
+			},
+			OnText: func(title string, kind sharing.TextMetadata_Type, content string) {
+				gotType = kind
+				gotContent = content
+			},
+		})
+	}()
+
+	go func() {
+		errCh <- SendOutbound(ctx, clientConn, OutboundRequest{
+			LocalEndpointID: "Xy99",
+			LocalName:       "Phone",
+			LocalDeviceType: protocol.DevicePhone,
+			Text:            "https://example.com/quickshare",
+			TextIsURL:       true,
+		})
+	}()
+
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("session error: %v", err)
+		}
+	}
+	if gotType != sharing.TextMetadata_URL || gotContent != "https://example.com/quickshare" {
+		t.Fatalf("got (%v, %q), want URL", gotType, gotContent)
+	}
+}
+
+func TestEndToEndRejectDeletesNoFiles(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "secret.txt")
+	if err := os.WriteFile(srcFile, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	serverConn, clientConn := net.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	serverErrCh := make(chan error, 1)
+	clientErrCh := make(chan error, 1)
+
+	go func() {
+		serverErrCh <- HandleInbound(ctx, serverConn, InboundCallbacks{
+			OutputDir: dstDir,
+			OnConsent: func(ctx context.Context, offer IncomingOffer) (bool, error) {
+				return false, nil
+			},
+		})
+	}()
+	go func() {
+		clientErrCh <- SendOutbound(ctx, clientConn, OutboundRequest{
+			LocalEndpointID: "Rj01",
+			LocalName:       "Sender",
+			LocalDeviceType: protocol.DeviceLaptop,
+			Files:           []string{srcFile},
+		})
+	}()
+
+	sErr := <-serverErrCh
+	cErr := <-clientErrCh
+	if sErr == nil || !strings.Contains(sErr.Error(), "rejected") {
+		t.Fatalf("expected server rejection error, got %v", sErr)
+	}
+	if cErr == nil || !strings.Contains(cErr.Error(), "rejected") {
+		t.Fatalf("expected client rejection error, got %v", cErr)
+	}
+	entries, err := os.ReadDir(dstDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected empty destination dir after rejection, got %d files", len(entries))
+	}
+}

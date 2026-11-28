@@ -1,0 +1,428 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+
+	"github.com/amitpadhan525/quickshare-cli/internal/pb/connections"
+	"github.com/amitpadhan525/quickshare-cli/internal/pb/sharing"
+	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
+	"github.com/amitpadhan525/quickshare-cli/internal/qr"
+	"github.com/amitpadhan525/quickshare-cli/internal/ukey2"
+	"google.golang.org/protobuf/proto"
+)
+
+// OutboundRequest configures what to send in a Quick Share client session.
+type OutboundRequest struct {
+	LocalEndpointID string
+	LocalName       string
+	LocalDeviceType protocol.DeviceType
+	Files           []string
+	Text            string
+	TextIsURL       bool
+	QRPairing       *qr.PairingSession
+	OnPinReady      func(pinCode string)
+	OnAccepted      func()
+	OnProgress      func(progress TransferProgress)
+}
+
+type outgoingFile struct {
+	path      string
+	name      string
+	size      int64
+	mimeType  string
+	fileType  sharing.FileMetadata_Type
+	payloadID int64
+}
+
+// SendOutbound executes a Quick Share client/sender session over conn.
+func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error {
+	wc := newWireConn(conn)
+	defer wc.close()
+
+	go func() {
+		<-ctx.Done()
+		wc.close()
+	}()
+
+	isText := req.Text != ""
+	var outFiles []outgoingFile
+	var totalBytes int64
+	if !isText {
+		if len(req.Files) == 0 {
+			return errors.New("no files specified to send")
+		}
+		for _, p := range req.Files {
+			st, err := os.Stat(p)
+			if err != nil {
+				return fmt.Errorf("stat %s: %w", p, err)
+			}
+			if st.IsDir() {
+				return fmt.Errorf("%s is a directory; pass files inside it", p)
+			}
+			name := SanitizeFilename(filepath.Base(p))
+			mimeType := DetectMimeType(p)
+			outFiles = append(outFiles, outgoingFile{
+				path:      p,
+				name:      name,
+				size:      st.Size(),
+				mimeType:  mimeType,
+				fileType:  DetectFileType(p, mimeType),
+				payloadID: randomInt64(),
+			})
+			totalBytes += st.Size()
+		}
+	}
+
+	// 1. Send ConnectionRequest
+	epInfoBytes, err := (&protocol.EndpointInfo{
+		Name:       req.LocalName,
+		DeviceType: req.LocalDeviceType,
+		Visible:    true,
+	}).Marshal()
+	if err != nil {
+		return err
+	}
+
+	ver := connections.OfflineFrame_V1
+	ft := connections.V1Frame_CONNECTION_REQUEST
+	wifiLan := connections.ConnectionRequestFrame_WIFI_LAN
+	connReq := &connections.OfflineFrame{
+		Version: &ver,
+		V1: &connections.V1Frame{
+			Type: &ft,
+			ConnectionRequest: &connections.ConnectionRequestFrame{
+				EndpointId:   &req.LocalEndpointID,
+				EndpointName: &req.LocalName,
+				EndpointInfo: epInfoBytes,
+				Mediums:      []connections.ConnectionRequestFrame_Medium{wifiLan},
+			},
+		},
+	}
+	if err := wc.writeOfflineFrame(connReq); err != nil {
+		return fmt.Errorf("send ConnectionRequest: %w", err)
+	}
+
+	// 2. UKEY2 ClientInit -> read ServerInit -> send ClientFinish
+	clientHS, clientInitRaw, err := ukey2.NewClientHandshake()
+	if err != nil {
+		return err
+	}
+	if err := wc.writeRaw(clientInitRaw); err != nil {
+		return fmt.Errorf("send UKEY2 ClientInit: %w", err)
+	}
+	serverInitRaw, err := wc.readFrame()
+	if err != nil {
+		return fmt.Errorf("read UKEY2 ServerInit: %w", err)
+	}
+	clientFinishRaw, ukeySess, err := clientHS.HandleServerInit(serverInitRaw)
+	if err != nil {
+		var hsErr *ukey2.HandshakeError
+		if errors.As(err, &hsErr) {
+			if alert, aErr := ukey2.BuildAlert(hsErr.AlertType, hsErr.Msg); aErr == nil {
+				_ = wc.writeRaw(alert)
+			}
+		}
+		return err
+	}
+	if err := wc.writeRaw(clientFinishRaw); err != nil {
+		return fmt.Errorf("send UKEY2 ClientFinish: %w", err)
+	}
+
+	// 3. Plaintext ConnectionResponse exchange
+	if err := wc.writeOfflineFrame(newConnectionResponseAcceptFrame()); err != nil {
+		return fmt.Errorf("send ConnectionResponse: %w", err)
+	}
+	peerResp, err := wc.readOfflineFrame()
+	if err != nil {
+		return fmt.Errorf("read ConnectionResponse: %w", err)
+	}
+	if peerResp.GetV1().GetType() != connections.V1Frame_CONNECTION_RESPONSE {
+		return fmt.Errorf("expected CONNECTION_RESPONSE, got %v", peerResp.GetV1().GetType())
+	}
+	if peerResp.GetV1().GetConnectionResponse().GetResponse() != connections.ConnectionResponseFrame_ACCEPT {
+		return fmt.Errorf("connection rejected by peer: %v", peerResp.GetV1().GetConnectionResponse().GetResponse())
+	}
+
+	wc.enableEncryption(ukeySess)
+	wc.startKeepAliveLoop()
+
+	if req.OnPinReady != nil {
+		req.OnPinReady(ukeySess.PinCode)
+	}
+
+	bytesBufs := make(map[int64][]byte)
+	readSharingFrame := func() (*sharing.Frame, error) {
+		for {
+			frame, err := wc.readOfflineFrame()
+			if err != nil {
+				return nil, err
+			}
+			switch frame.GetV1().GetType() {
+			case connections.V1Frame_KEEP_ALIVE:
+				if !frame.GetV1().GetKeepAlive().GetAck() {
+					_ = wc.sendKeepAlive(true)
+				}
+			case connections.V1Frame_DISCONNECTION:
+				return nil, errors.New("peer disconnected")
+			case connections.V1Frame_PAYLOAD_TRANSFER:
+				pt := frame.GetV1().GetPayloadTransfer()
+				if pt == nil || pt.GetPayloadHeader() == nil || pt.GetPayloadChunk() == nil {
+					return nil, errors.New("malformed PAYLOAD_TRANSFER frame")
+				}
+				if pt.GetPayloadHeader().GetType() != connections.PayloadTransferFrame_PayloadHeader_BYTES {
+					continue
+				}
+				done, data, err := appendBytesChunk(bytesBufs, pt)
+				if err != nil {
+					return nil, err
+				}
+				if done {
+					var sf sharing.Frame
+					if err := proto.Unmarshal(data, &sf); err != nil {
+						return nil, fmt.Errorf("unmarshal sharing Frame: %w", err)
+					}
+					if sf.GetV1().GetType() == sharing.V1Frame_CANCEL {
+						return nil, errors.New("transfer canceled by recipient")
+					}
+					return &sf, nil
+				}
+			}
+		}
+	}
+
+	// 4. PairedKeyEncryption
+	var qrSig []byte
+	if req.QRPairing != nil {
+		qrSig, err = req.QRPairing.SignAuthKey(ukeySess.AuthKey)
+		if err != nil {
+			return fmt.Errorf("sign QR auth key: %w", err)
+		}
+	}
+	pke, err := newPairedKeyEncryptionFrame(qrSig)
+	if err != nil {
+		return err
+	}
+	if err := wc.sendSharingFrame(pke); err != nil {
+		return fmt.Errorf("send PairedKeyEncryption: %w", err)
+	}
+	peerPKE, err := readSharingFrame()
+	if err != nil {
+		return fmt.Errorf("read PairedKeyEncryption: %w", err)
+	}
+	if peerPKE.GetV1().GetType() != sharing.V1Frame_PAIRED_KEY_ENCRYPTION {
+		return fmt.Errorf("expected PAIRED_KEY_ENCRYPTION, got %v", peerPKE.GetV1().GetType())
+	}
+
+	// 5. PairedKeyResult
+	if err := wc.sendSharingFrame(newPairedKeyResultUnableFrame()); err != nil {
+		return fmt.Errorf("send PairedKeyResult: %w", err)
+	}
+	peerPKR, err := readSharingFrame()
+	if err != nil {
+		return fmt.Errorf("read PairedKeyResult: %w", err)
+	}
+	if peerPKR.GetV1().GetType() != sharing.V1Frame_PAIRED_KEY_RESULT {
+		return fmt.Errorf("expected PAIRED_KEY_RESULT, got %v", peerPKR.GetV1().GetType())
+	}
+
+	// 6. Send Introduction
+	sVer := sharing.Frame_V1
+	sType := sharing.V1Frame_INTRODUCTION
+	intro := &sharing.IntroductionFrame{}
+	textPayloadID := randomInt64()
+
+	if isText {
+		tt := sharing.TextMetadata_TEXT
+		title := "Text"
+		if req.TextIsURL || IsURL(req.Text) {
+			tt = sharing.TextMetadata_URL
+			title = "URL"
+		}
+		sz := int64(len(req.Text))
+		intro.TextMetadata = []*sharing.TextMetadata{
+			{
+				Type:      &tt,
+				TextTitle: &title,
+				Size:      &sz,
+				PayloadId: &textPayloadID,
+			},
+		}
+	} else {
+		for i := range outFiles {
+			f := &outFiles[i]
+			intro.FileMetadata = append(intro.FileMetadata, &sharing.FileMetadata{
+				Name:      &f.name,
+				Type:      &f.fileType,
+				PayloadId: &f.payloadID,
+				Size:      &f.size,
+				MimeType:  &f.mimeType,
+			})
+		}
+	}
+
+	introFrame := &sharing.Frame{
+		Version: &sVer,
+		V1: &sharing.V1Frame{
+			Type:         &sType,
+			Introduction: intro,
+		},
+	}
+	if err := wc.sendSharingFrame(introFrame); err != nil {
+		return fmt.Errorf("send Introduction: %w", err)
+	}
+
+	// 7. Wait for recipient consent
+	consentFrame, err := readSharingFrame()
+	if err != nil {
+		return fmt.Errorf("wait for recipient response: %w", err)
+	}
+	if consentFrame.GetV1().GetType() != sharing.V1Frame_RESPONSE || consentFrame.GetV1().GetConnectionResponse() == nil {
+		return fmt.Errorf("expected RESPONSE frame, got %v", consentFrame.GetV1().GetType())
+	}
+	switch consentFrame.GetV1().GetConnectionResponse().GetStatus() {
+	case sharing.ConnectionResponseFrame_ACCEPT:
+		if req.OnAccepted != nil {
+			req.OnAccepted()
+		}
+	case sharing.ConnectionResponseFrame_REJECT:
+		wc.sendDisconnection()
+		return errors.New("transfer rejected by recipient")
+	case sharing.ConnectionResponseFrame_NOT_ENOUGH_SPACE:
+		wc.sendDisconnection()
+		return errors.New("recipient does not have enough storage space")
+	case sharing.ConnectionResponseFrame_TIMED_OUT:
+		wc.sendDisconnection()
+		return errors.New("transfer timed out waiting for recipient")
+	case sharing.ConnectionResponseFrame_UNSUPPORTED_ATTACHMENT_TYPE:
+		wc.sendDisconnection()
+		return errors.New("recipient reported unsupported attachment type")
+	default:
+		wc.sendDisconnection()
+		return fmt.Errorf("transfer declined: %v", consentFrame.GetV1().GetConnectionResponse().GetStatus())
+	}
+
+	// Drain any incoming keep-alives / cancel frames concurrently while streaming files.
+	cancelErrCh := make(chan error, 1)
+	go func() {
+		for {
+			f, err := wc.readOfflineFrame()
+			if err != nil {
+				return
+			}
+			switch f.GetV1().GetType() {
+			case connections.V1Frame_KEEP_ALIVE:
+				if !f.GetV1().GetKeepAlive().GetAck() {
+					_ = wc.sendKeepAlive(true)
+				}
+			case connections.V1Frame_DISCONNECTION:
+				cancelErrCh <- errors.New("recipient disconnected during transfer")
+				return
+			case connections.V1Frame_PAYLOAD_TRANSFER:
+				pt := f.GetV1().GetPayloadTransfer()
+				if pt != nil && pt.GetPayloadHeader().GetType() == connections.PayloadTransferFrame_PayloadHeader_BYTES {
+					if done, data, err := appendBytesChunk(bytesBufs, pt); err == nil && done {
+						var sf sharing.Frame
+						if proto.Unmarshal(data, &sf) == nil && sf.GetV1().GetType() == sharing.V1Frame_CANCEL {
+							cancelErrCh <- errors.New("transfer canceled by recipient")
+							return
+						}
+					}
+				}
+			}
+		}
+	}()
+
+	// 8. Stream payload(s)
+	if isText {
+		if err := wc.sendBytesPayload(textPayloadID, []byte(req.Text)); err != nil {
+			return fmt.Errorf("send text payload: %w", err)
+		}
+		wc.sendDisconnection()
+		return nil
+	}
+
+	var sentTotal int64
+	buf := make([]byte, fileChunkSize)
+	for _, f := range outFiles {
+		select {
+		case err := <-cancelErrCh:
+			return err
+		default:
+		}
+
+		fh, err := os.Open(f.path)
+		if err != nil {
+			_ = wc.sendSharingFrame(newSharingCancelFrame())
+			wc.sendDisconnection()
+			return fmt.Errorf("open %s: %w", f.path, err)
+		}
+
+		var offset int64
+		for {
+			select {
+			case err := <-cancelErrCh:
+				_ = fh.Close()
+				return err
+			default:
+			}
+			n, readErr := fh.Read(buf)
+			if n > 0 {
+				chunkCopy := make([]byte, n)
+				copy(chunkCopy, buf[:n])
+				frame := newPayloadTransferFrame(
+					f.payloadID,
+					connections.PayloadTransferFrame_PayloadHeader_FILE,
+					f.size,
+					offset,
+					0,
+					chunkCopy,
+				)
+				if err := wc.writeOfflineFrame(frame); err != nil {
+					_ = fh.Close()
+					return fmt.Errorf("send chunk for %s: %w", f.name, err)
+				}
+				offset += int64(n)
+				sentTotal += int64(n)
+				if req.OnProgress != nil {
+					req.OnProgress(TransferProgress{
+						FileName:         f.name,
+						BytesTransferred: sentTotal,
+						TotalBytes:       totalBytes,
+					})
+				}
+			}
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				_ = fh.Close()
+				_ = wc.sendSharingFrame(newSharingCancelFrame())
+				wc.sendDisconnection()
+				return fmt.Errorf("read %s: %w", f.path, readErr)
+			}
+		}
+		_ = fh.Close()
+
+		// Send explicit LAST_CHUNK frame.
+		eofFrame := newPayloadTransferFrame(
+			f.payloadID,
+			connections.PayloadTransferFrame_PayloadHeader_FILE,
+			f.size,
+			offset,
+			1,
+			nil,
+		)
+		if err := wc.writeOfflineFrame(eofFrame); err != nil {
+			return fmt.Errorf("send EOF for %s: %w", f.name, err)
+		}
+	}
+
+	wc.sendDisconnection()
+	return nil
+}
