@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/amitpadhan525/quickshare-cli/internal/session"
@@ -37,27 +36,6 @@ func startStdinReader() <-chan stdinLine {
 		}
 	}()
 	return ch
-}
-
-func defaultDeviceName() string {
-	host, err := os.Hostname()
-	if err != nil || strings.TrimSpace(host) == "" {
-		return "QuickShare-CLI"
-	}
-	host = strings.TrimSuffix(host, ".local")
-	return host
-}
-
-func defaultDownloadsDir() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return "."
-	}
-	dl := filepath.Join(home, "Downloads")
-	if info, err := os.Stat(dl); err == nil && info.IsDir() {
-		return dl
-	}
-	return home
 }
 
 func humanBytes(n int64) string {

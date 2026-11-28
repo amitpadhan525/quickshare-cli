@@ -14,21 +14,22 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 	"github.com/amitpadhan525/quickshare-cli/internal/qr"
 	"github.com/amitpadhan525/quickshare-cli/internal/session"
 )
 
-func runSend(ctx context.Context, args []string) error {
+func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 	fsFlags := flag.NewFlagSet("send", flag.ContinueOnError)
 	target := fsFlags.String("to", "", "Target device name substring or 4-char endpoint ID")
-	name := fsFlags.String("name", defaultDeviceName(), "Local device name shown to recipient")
-	devTypeStr := fsFlags.String("type", "laptop", "Local device type (laptop, phone, tablet)")
+	name := fsFlags.String("name", appCfg.DeviceName, "Local device name shown to recipient")
+	devTypeStr := fsFlags.String("type", appCfg.DeviceType, "Local device type (laptop, phone, tablet)")
 	text := fsFlags.String("text", "", "Send a text snippet instead of files")
 	urlFlag := fsFlags.String("url", "", "Send a URL instead of files")
 	useQR := fsFlags.Bool("qr", false, "Display a Quick Share QR code for phone/tablet pairing")
-	timeout := fsFlags.Duration("timeout", 0, "Discovery timeout (default 5s, or 2m with --qr)")
+	timeout := fsFlags.Duration("timeout", 0, "Discovery timeout (default from config)")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
 	}
@@ -41,6 +42,15 @@ func runSend(ctx context.Context, args []string) error {
 	if *urlFlag != "" {
 		payloadText = *urlFlag
 		isURL = true
+	}
+
+	defaultTimeout := time.Duration(appCfg.ScanTimeoutSeconds) * time.Second
+	if *useQR {
+		defaultTimeout = time.Duration(appCfg.QRTimeoutSeconds) * time.Second
+	}
+	effTimeout := *timeout
+	if effTimeout <= 0 {
+		effTimeout = defaultTimeout
 	}
 
 	var files []string
@@ -58,7 +68,7 @@ func runSend(ctx context.Context, args []string) error {
 			devTypeStr: *devTypeStr,
 			files:      files,
 			useQR:      *useQR,
-			timeout:    *timeout,
+			timeout:    effTimeout,
 		})
 	}
 
@@ -73,7 +83,7 @@ func runSend(ctx context.Context, args []string) error {
 		text:       payloadText,
 		textIsURL:  isURL,
 		useQR:      *useQR,
-		timeout:    *timeout,
+		timeout:    effTimeout,
 	})
 }
 

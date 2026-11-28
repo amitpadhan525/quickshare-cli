@@ -7,13 +7,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 )
 
-func runDiscover(ctx context.Context, args []string) error {
+func runDiscover(ctx context.Context, args []string, appCfg config.Config) error {
 	fs := flag.NewFlagSet("discover", flag.ContinueOnError)
-	timeout := fs.Duration("timeout", 5*time.Second, "How long to scan for devices")
+	defaultDur := time.Duration(appCfg.ScanTimeoutSeconds) * time.Second
+	timeout := fs.Duration("timeout", defaultDur, "How long to scan for devices")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

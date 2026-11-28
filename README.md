@@ -62,10 +62,20 @@ make dist
 
 ### Interactive mode (recommended)
 
-Run without arguments to open the interactive menu (`1. Send`, `2. Receive`, `0. Exit`):
+Run without arguments to open the interactive menu (`1. Send`, `2. Receive`, `3. Settings`, `0. Exit`):
 
 ```bash
 quickshare
+```
+
+### Configuration
+
+Persistent configuration is stored at `~/.config/quickshare/config.json` on Linux (or `%AppData%\quickshare\config.json` on Windows 11) and created automatically on first run. Received files default to `~/quickshare` (`/home/<user>/quickshare`).
+
+```bash
+quickshare config show
+quickshare config set download_dir ~/quickshare
+quickshare config set auto_accept true
 ```
 
 ### Receive files on Linux or Windows 11
@@ -73,7 +83,7 @@ quickshare
 ```bash
 quickshare receive
 # Custom device name, output directory, or auto-accept:
-quickshare receive --name "My-Win11-PC" --dir ~/Downloads
+quickshare receive --name "My-Win11-PC" --dir ~/quickshare
 quickshare receive --auto-accept --once
 ```
 

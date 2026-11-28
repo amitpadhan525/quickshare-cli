@@ -11,28 +11,29 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/sharing"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 	"github.com/amitpadhan525/quickshare-cli/internal/session"
 )
 
-const defaultReceivePort = 45333
-
-func runReceive(ctx context.Context, args []string) error {
+func runReceive(ctx context.Context, args []string, appCfg config.Config) error {
 	fs := flag.NewFlagSet("receive", flag.ContinueOnError)
-	name := fs.String("name", defaultDeviceName(), "Device name advertised to nearby senders")
-	devTypeStr := fs.String("type", "laptop", "Device type (laptop, phone, tablet)")
-	outDir := fs.String("dir", defaultDownloadsDir(), "Directory to save received files")
-	port := fs.Int("port", -1, fmt.Sprintf("TCP port to listen on (default %d, 0 = automatic)", defaultReceivePort))
-	autoAccept := fs.Bool("auto-accept", false, "Automatically accept incoming transfers without prompting")
+	name := fs.String("name", appCfg.DeviceName, "Device name advertised to nearby senders")
+	devTypeStr := fs.String("type", appCfg.DeviceType, "Device type (laptop, phone, tablet)")
+	outDir := fs.String("dir", appCfg.DownloadDir, "Directory to save received files")
+	port := fs.Int("port", appCfg.Port, "TCP port to listen on (0 = automatic)")
+	autoAccept := fs.Bool("auto-accept", appCfg.AutoAccept, "Automatically accept incoming transfers without prompting")
 	once := fs.Bool("once", false, "Exit after completing one transfer")
-	verbose := fs.Bool("verbose", false, "Log incoming connection attempts")
+	verbose := fs.Bool("verbose", appCfg.Verbose, "Log incoming connection attempts")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
+	resolvedDir := config.ExpandHome(*outDir)
 	devType, err := protocol.ParseDeviceType(*devTypeStr)
 	if err != nil {
 		return err
@@ -42,13 +43,13 @@ func runReceive(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if err := os.MkdirAll(*outDir, 0o755); err != nil {
+	if err := os.MkdirAll(resolvedDir, 0o755); err != nil {
 		return fmt.Errorf("prepare output dir: %w", err)
 	}
 
 	var ln net.Listener
-	if *port < 0 {
-		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", defaultReceivePort))
+	if *port == appCfg.Port && *port > 0 {
+		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", *port))
 		if err != nil {
 			ln, err = net.Listen("tcp", ":0")
 		}
@@ -81,7 +82,7 @@ func runReceive(ctx context.Context, args []string) error {
 	fmt.Printf("  Device Name : %s (%s)\n", *name, devType)
 	fmt.Printf("  Endpoint ID : %s\n", endpointID)
 	fmt.Printf("  Listening   : TCP port %d (mDNS %s)\n", listenPort, protocol.ServiceType)
-	fmt.Printf("  Output Dir  : %s\n", *outDir)
+	fmt.Printf("  Output Dir  : %s\n", resolvedDir)
 	if isUFWActive() {
 		fmt.Printf("  Firewall    : ufw is active! Allow incoming transfers with:\n")
 		fmt.Printf("                sudo ufw allow %d/tcp\n", listenPort)
@@ -107,7 +108,7 @@ func runReceive(ctx context.Context, args []string) error {
 			}
 			var progressPrinted bool
 			err := session.HandleInbound(ctx, c, session.InboundCallbacks{
-				OutputDir: *outDir,
+				OutputDir: resolvedDir,
 				OnConsent: func(consentCtx context.Context, offer session.IncomingOffer) (bool, error) {
 					promptMu.Lock()
 					defer promptMu.Unlock()
@@ -135,6 +136,12 @@ func runReceive(ctx context.Context, args []string) error {
 				},
 				OnText: func(title string, kind sharing.TextMetadata_Type, content string) {
 					fmt.Printf("\nReceived %s (%s):\n%s\n", kind, title, content)
+					if appCfg.SaveReceivedText {
+						dest := session.UniqueDestPath(resolvedDir, fmt.Sprintf("quickshare-%s.txt", time.Now().Format("2006-01-02-150405")))
+						if wErr := os.WriteFile(dest, []byte(content), 0o644); wErr == nil {
+							fmt.Printf("  Saved text: %s\n", dest)
+						}
+					}
 				},
 				OnFileDone: func(item session.FileItem) {
 					if progressPrinted {

@@ -14,15 +14,17 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 )
 
-func runInteractive(ctx context.Context) error {
+func runInteractive(ctx context.Context, appCfg *config.Config, cfgPath string) error {
 	for {
 		fmt.Println("Quick Share CLI")
 		fmt.Println("  1. Send")
 		fmt.Println("  2. Receive")
+		fmt.Println("  3. Settings")
 		fmt.Println("  0. Exit")
 
 		choice, err := promptLine(ctx, "Select option: ")
@@ -35,7 +37,7 @@ func runInteractive(ctx context.Context) error {
 
 		switch strings.TrimSpace(choice) {
 		case "1":
-			done, err := interactiveSendFlow(ctx)
+			done, err := interactiveSendFlow(ctx, *appCfg)
 			if err != nil {
 				if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 					return nil
@@ -46,7 +48,7 @@ func runInteractive(ctx context.Context) error {
 				return nil
 			}
 		case "2":
-			done, err := interactiveReceiveFlow(ctx)
+			done, err := interactiveReceiveFlow(ctx, *appCfg)
 			if err != nil {
 				if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
 					return nil
@@ -56,28 +58,35 @@ func runInteractive(ctx context.Context) error {
 			if done {
 				return nil
 			}
+		case "3":
+			if err := interactiveSettingsFlow(ctx, appCfg, cfgPath); err != nil {
+				if errors.Is(err, io.EOF) || errors.Is(err, context.Canceled) {
+					return nil
+				}
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			}
 		case "0", "q", "exit":
 			return nil
 		default:
-			fmt.Println("Invalid option. Choose 1, 2, or 0.")
+			fmt.Println("Invalid option. Choose 1, 2, 3, or 0.")
 		}
 		fmt.Println()
 	}
 }
 
-func interactiveSendFlow(ctx context.Context) (bool, error) {
+func interactiveSendFlow(ctx context.Context, appCfg config.Config) (bool, error) {
 	for {
 		endpointID, err := protocol.GenerateEndpointID()
 		if err != nil {
 			return false, err
 		}
 
-		peer, qrMode, exitNow, err := pickSendTarget(ctx, endpointID)
+		peer, qrMode, exitNow, err := pickSendTarget(ctx, endpointID, time.Duration(appCfg.ScanTimeoutSeconds)*time.Second)
 		if err != nil || exitNow {
 			return exitNow, err
 		}
 
-		cfg, backToScan, exitNow, err := promptSendPayload(ctx, qrMode)
+		cfg, backToScan, exitNow, err := promptSendPayload(ctx, appCfg, qrMode)
 		if err != nil || exitNow {
 			return exitNow, err
 		}
@@ -114,8 +123,10 @@ func interactiveSendFlow(ctx context.Context) (bool, error) {
 	}
 }
 
-func pickSendTarget(ctx context.Context, endpointID string) (peer discovery.Peer, qrMode bool, exitNow bool, err error) {
-	const scanDur = 5 * time.Second
+func pickSendTarget(ctx context.Context, endpointID string, scanDur time.Duration) (peer discovery.Peer, qrMode bool, exitNow bool, err error) {
+	if scanDur <= 0 {
+		scanDur = 5 * time.Second
+	}
 	for {
 		fmt.Printf("\nScanning for nearby Quick Share devices (%s)...\n", scanDur)
 		scanCtx, cancel := context.WithTimeout(ctx, scanDur)
@@ -198,7 +209,7 @@ func selectDeviceFromList(ctx context.Context, peers []discovery.Peer) (peer dis
 	}
 }
 
-func promptSendPayload(ctx context.Context, qrMode bool) (cfg sendConfig, backToScan bool, exitNow bool, err error) {
+func promptSendPayload(ctx context.Context, appCfg config.Config, qrMode bool) (cfg sendConfig, backToScan bool, exitNow bool, err error) {
 	for {
 		rawInput, pErr := promptLine(ctx, "Enter file/folder path(s) to send (or text:<msg> / url:<url>, b=back, 0=exit): ")
 		if pErr != nil {
@@ -216,10 +227,15 @@ func promptSendPayload(ctx context.Context, qrMode bool) (cfg sendConfig, backTo
 			continue
 		}
 
+		timeout := time.Duration(appCfg.ScanTimeoutSeconds) * time.Second
+		if qrMode {
+			timeout = time.Duration(appCfg.QRTimeoutSeconds) * time.Second
+		}
 		cfg = sendConfig{
-			localName:  defaultDeviceName(),
-			devTypeStr: "laptop",
+			localName:  appCfg.DeviceName,
+			devTypeStr: appCfg.DeviceType,
 			useQR:      qrMode,
+			timeout:    timeout,
 		}
 		switch {
 		case strings.HasPrefix(rawInput, "text:"):
@@ -252,10 +268,10 @@ func promptSendPayload(ctx context.Context, qrMode bool) (cfg sendConfig, backTo
 	}
 }
 
-func interactiveReceiveFlow(ctx context.Context) (bool, error) {
+func interactiveReceiveFlow(ctx context.Context, appCfg config.Config) (bool, error) {
 	for {
 		fmt.Println()
-		if err := runReceive(ctx, []string{"--once"}); err != nil {
+		if err := runReceive(ctx, []string{"--once"}, appCfg); err != nil {
 			return false, err
 		}
 		fmt.Println("\n  1. Receive another")
@@ -273,6 +289,59 @@ func interactiveReceiveFlow(ctx context.Context) (bool, error) {
 		default:
 			return true, nil
 		}
+	}
+}
+
+func interactiveSettingsFlow(ctx context.Context, appCfg *config.Config, cfgPath string) error {
+	for {
+		fmt.Printf("\nSettings (%s)\n", cfgPath)
+		fmt.Printf("  1. download_dir         = %s\n", appCfg.DownloadDir)
+		fmt.Printf("  2. device_name          = %s\n", appCfg.DeviceName)
+		fmt.Printf("  3. device_type          = %s\n", appCfg.DeviceType)
+		fmt.Printf("  4. port                 = %d\n", appCfg.Port)
+		fmt.Printf("  5. auto_accept          = %v\n", appCfg.AutoAccept)
+		fmt.Printf("  6. scan_timeout_seconds = %d\n", appCfg.ScanTimeoutSeconds)
+		fmt.Printf("  7. save_received_text   = %v\n", appCfg.SaveReceivedText)
+		fmt.Printf("  8. verbose              = %v\n", appCfg.Verbose)
+		fmt.Println("  0. Back to main menu")
+
+		sel, err := promptLine(ctx, "Select setting to edit [1-8, 0=back]: ")
+		if err != nil {
+			return err
+		}
+		keys := map[string]string{
+			"1": "download_dir",
+			"2": "device_name",
+			"3": "device_type",
+			"4": "port",
+			"5": "auto_accept",
+			"6": "scan_timeout_seconds",
+			"7": "save_received_text",
+			"8": "verbose",
+		}
+		if strings.TrimSpace(sel) == "0" {
+			return nil
+		}
+		key, ok := keys[strings.TrimSpace(sel)]
+		if !ok {
+			fmt.Println("Invalid selection.")
+			continue
+		}
+		val, err := promptLine(ctx, fmt.Sprintf("New value for %s: ", key))
+		if err != nil {
+			return err
+		}
+		if err := appCfg.Set(key, val); err != nil {
+			fmt.Fprintf(os.Stderr, "Invalid value: %v\n", err)
+			continue
+		}
+		if cfgPath != "" {
+			if err := config.Save(cfgPath, *appCfg); err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to save config: %v\n", err)
+				continue
+			}
+		}
+		fmt.Printf("Saved %s.\n", key)
 	}
 }
 

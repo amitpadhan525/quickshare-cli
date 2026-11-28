@@ -1,13 +1,15 @@
-name: Release
+name: Release & AUR
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (defaults to Makefile/tag)"
+        description: "Release version without leading v (defaults to Makefile VERSION)"
         required: false
 
 permissions:
@@ -16,9 +18,16 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -35,18 +44,31 @@ jobs:
           else
             VER="$(grep '^VERSION' Makefile | awk -F'?=' '{print $2}' | xargs)"
           fi
+          TAG="v${VER}"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "branch" ]]; then
+            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              echo "Tag ${TAG} already exists; skipping release on branch push."
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
 
       - name: Run tests
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           go vet ./...
           go test -race ./...
 
       - name: Build cross-platform binaries
+        if: steps.meta.outputs.should_release == 'true'
         run: make dist VERSION="${{ steps.meta.outputs.version }}"
 
       - name: Package archives
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           VER="${{ steps.meta.outputs.version }}"
           tar -C dist -czf "dist/quickshare-cli-${VER}-linux-amd64.tar.gz" quickshare-linux-amd64
@@ -54,12 +76,14 @@ jobs:
           (cd dist && zip -q "quickshare-cli-${VER}-windows-amd64.zip" quickshare-windows-amd64.exe)
 
       - name: Build .deb packages
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           make deb VERSION="${{ steps.meta.outputs.version }}"
           dpkg-deb -I dist/quickshare-cli_*_amd64.deb
           dpkg-deb -I dist/quickshare-cli_*_arm64.deb
 
       - name: Install appimagetool and AppImage runtimes
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           mkdir -p /tmp/appimage-tools
           curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o /tmp/appimage-tools/appimagetool
@@ -68,6 +92,7 @@ jobs:
           chmod +x /tmp/appimage-tools/appimagetool
 
       - name: Build AppImages (x86_64 and aarch64)
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           VER="${{ steps.meta.outputs.version }}"
           APPIMAGETOOL=/tmp/appimage-tools/appimagetool RUNTIME_FILE=/tmp/appimage-tools/runtime-x86_64 \
@@ -76,6 +101,7 @@ jobs:
             bash packaging/appimage/build-appimage.sh "$VER" aarch64 dist/quickshare-linux-arm64 "dist/quickshare-cli-${VER}-aarch64.AppImage"
 
       - name: Generate checksums
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           cd dist
           sha256sum \
@@ -89,9 +115,11 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: "quickshare-cli ${{ steps.meta.outputs.tag }}"
           generate_release_notes: true
           files: |
@@ -103,3 +131,50 @@ jobs:
             dist/quickshare-cli_*.deb
             dist/quickshare-cli-*.AppImage
             dist/SHA256SUMS.txt
+
+  aur:
+    needs: release
+    if: needs.release.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Publish AUR package
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          VER: ${{ needs.release.outputs.version }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$AUR_SSH_PRIVATE_KEY" ]]; then
+            echo "AUR_SSH_PRIVATE_KEY secret is not configured; skipping AUR publish."
+            exit 0
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+
+          TARBALL_URL="https://github.com/${{ github.repository }}/archive/refs/tags/${TAG}.tar.gz"
+          curl -fsSL --retry 5 --retry-delay 3 "$TARBALL_URL" -o /tmp/src.tar.gz
+          SHA256="$(sha256sum /tmp/src.tar.gz | awk '{print $1}')"
+
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes"
+          git clone ssh://aur@aur.archlinux.org/quickshare-cli.git /tmp/aur-repo
+          bash packaging/aur/render.sh "$VER" "$SHA256" /tmp/aur-repo
+
+          cd /tmp/aur-repo
+          git checkout -B master
+          git config user.name "amitpadhan525"
+          git config user.email "amitpadhan525@gmail.com"
+
+          git add PKGBUILD .SRCINFO
+          if git diff --cached --quiet; then
+            echo "AUR package already up to date for ${VER}-1."
+            exit 0
+          fi
+          git commit -m "Update to ${VER}-1"
+          git push origin master
