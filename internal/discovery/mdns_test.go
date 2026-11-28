@@ -7,6 +7,7 @@ import (
 
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 	"github.com/grandcat/zeroconf"
+	"github.com/miekg/dns"
 )
 
 func TestPeerAddrsAndMerge(t *testing.T) {
@@ -72,5 +73,48 @@ func TestParseServiceEntry(t *testing.T) {
 	}
 	if peer.EndpointID != "Xy34" || peer.Name != "Pixel 9" || peer.DeviceType != protocol.DevicePhone {
 		t.Fatalf("unexpected parsed peer: %+v", peer)
+	}
+}
+
+func TestMDNSCacheAssemblesSplitPackets(t *testing.T) {
+	inst, err := protocol.BuildServiceInstanceName("Sp01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := &protocol.EndpointInfo{
+		Name:       "Galaxy S24",
+		DeviceType: protocol.DevicePhone,
+		Visible:    true,
+	}
+	txt, err := info.EncodeTXT()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fqdn := inst + "." + protocol.ServiceType + ".local."
+	host := "galaxy.local."
+	cache := newMDNSCache()
+
+	// Packet 1: PTR + SRV + TXT without A/AAAA
+	msg1 := &dns.Msg{
+		Answer: []dns.RR{
+			&dns.PTR{Hdr: dns.RR_Header{Name: protocol.ServiceType + ".local.", Rrtype: dns.TypePTR, Class: dns.ClassINET, Ttl: 120}, Ptr: fqdn},
+			&dns.SRV{Hdr: dns.RR_Header{Name: fqdn, Rrtype: dns.TypeSRV, Class: dns.ClassINET, Ttl: 120}, Port: 45333, Target: host},
+			&dns.TXT{Hdr: dns.RR_Header{Name: fqdn, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 120}, Txt: []string{"n=" + txt}},
+		},
+	}
+	if peers := cache.ingest(msg1, "Self"); len(peers) != 0 {
+		t.Fatalf("expected 0 peers before A record arrives, got %d", len(peers))
+	}
+
+	// Packet 2: A record arrives separately
+	msg2 := &dns.Msg{
+		Answer: []dns.RR{
+			&dns.A{Hdr: dns.RR_Header{Name: host, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 120}, A: net.ParseIP("10.72.87.213")},
+		},
+	}
+	peers := cache.ingest(msg2, "Self")
+	if len(peers) != 1 || peers[0].Name != "Galaxy S24" || peers[0].EndpointID != "Sp01" {
+		t.Fatalf("expected assembled peer Galaxy S24 (Sp01), got %+v", peers)
 	}
 }

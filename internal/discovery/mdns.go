@@ -9,10 +9,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/amitpadhan525/quickshare-cli/internal/ble"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 	"github.com/grandcat/zeroconf"
+	"github.com/miekg/dns"
+	"golang.org/x/net/ipv4"
 )
 
 // Peer represents a discovered Quick Share endpoint on the local network.
@@ -204,7 +207,7 @@ func Browse(ctx context.Context, selfEndpointID string, onPeer func(Peer)) error
 
 	entries := make(chan *zeroconf.ServiceEntry, 32)
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		for entry := range entries {
@@ -214,6 +217,10 @@ func Browse(ctx context.Context, selfEndpointID string, onPeer func(Peer)) error
 			}
 			onPeer(peer)
 		}
+	}()
+	go func() {
+		defer wg.Done()
+		browseUnicastMDNS(ctx, selfEndpointID, ifaces, onPeer)
 	}()
 
 	err = resolver.Browse(ctx, protocol.ServiceType, "local.", entries)
@@ -333,7 +340,8 @@ func multicastInterfaces() []net.Interface {
 	if err != nil {
 		return nil
 	}
-	var out []net.Interface
+	defaultIP := primaryOutboundIP()
+	var primary, rest []net.Interface
 	for _, iface := range all {
 		if iface.Flags&net.FlagUp == 0 {
 			continue
@@ -348,7 +356,197 @@ func multicastInterfaces() []net.Interface {
 		if err != nil || len(addrs) == 0 {
 			continue
 		}
-		out = append(out, iface)
+		hasRoutable := false
+		isPrimary := false
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			ip := ipNet.IP
+			if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+				continue
+			}
+			hasRoutable = true
+			if defaultIP != nil && ip.Equal(defaultIP) {
+				isPrimary = true
+			}
+		}
+		if !hasRoutable {
+			continue
+		}
+		if isPrimary {
+			primary = append(primary, iface)
+		} else {
+			rest = append(rest, iface)
+		}
 	}
-	return out
+	return append(primary, rest...)
+}
+
+func primaryOutboundIP() net.IP {
+	conn, err := net.DialTimeout("udp4", "1.1.1.1:80", 200*time.Millisecond)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		return addr.IP
+	}
+	return nil
+}
+
+// mdnsCache assembles split mDNS PTR/SRV/TXT/A/AAAA records across multiple packets.
+type mdnsCache struct {
+	mu      sync.Mutex
+	entries map[string]*zeroconf.ServiceEntry
+	hostsV4 map[string][]net.IP
+	hostsV6 map[string][]net.IP
+}
+
+func newMDNSCache() *mdnsCache {
+	return &mdnsCache{
+		entries: make(map[string]*zeroconf.ServiceEntry),
+		hostsV4: make(map[string][]net.IP),
+		hostsV6: make(map[string][]net.IP),
+	}
+}
+
+func (c *mdnsCache) ingest(msg *dns.Msg, selfEndpointID string) []Peer {
+	if msg == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	svcSuffix := strings.TrimSuffix(protocol.ServiceType, ".") + ".local."
+	ensureEntry := func(fullName string) *zeroconf.ServiceEntry {
+		if e, ok := c.entries[fullName]; ok {
+			return e
+		}
+		inst := strings.TrimSuffix(fullName, "."+svcSuffix)
+		e := zeroconf.NewServiceEntry(inst, protocol.ServiceType, "local.")
+		c.entries[fullName] = e
+		return e
+	}
+
+	var sections []dns.RR
+	sections = append(sections, msg.Answer...)
+	sections = append(sections, msg.Ns...)
+	sections = append(sections, msg.Extra...)
+
+	for _, rr := range sections {
+		switch r := rr.(type) {
+		case *dns.PTR:
+			if strings.EqualFold(r.Hdr.Name, svcSuffix) {
+				e := ensureEntry(r.Ptr)
+				e.TTL = r.Hdr.Ttl
+			}
+		case *dns.SRV:
+			if strings.HasSuffix(strings.ToLower(r.Hdr.Name), "."+strings.ToLower(svcSuffix)) {
+				e := ensureEntry(r.Hdr.Name)
+				e.HostName = r.Target
+				e.Port = int(r.Port)
+				e.TTL = r.Hdr.Ttl
+			}
+		case *dns.TXT:
+			if strings.HasSuffix(strings.ToLower(r.Hdr.Name), "."+strings.ToLower(svcSuffix)) {
+				e := ensureEntry(r.Hdr.Name)
+				e.Text = r.Txt
+				e.TTL = r.Hdr.Ttl
+			}
+		case *dns.A:
+			c.hostsV4[strings.ToLower(r.Hdr.Name)] = mergeIPs(c.hostsV4[strings.ToLower(r.Hdr.Name)], []net.IP{r.A})
+		case *dns.AAAA:
+			c.hostsV6[strings.ToLower(r.Hdr.Name)] = mergeIPs(c.hostsV6[strings.ToLower(r.Hdr.Name)], []net.IP{r.AAAA})
+		}
+	}
+
+	var peers []Peer
+	for _, e := range c.entries {
+		if e.HostName != "" {
+			hk := strings.ToLower(e.HostName)
+			if v4 := c.hostsV4[hk]; len(v4) > 0 {
+				e.AddrIPv4 = mergeIPs(e.AddrIPv4, v4)
+			}
+			if v6 := c.hostsV6[hk]; len(v6) > 0 {
+				e.AddrIPv6 = mergeIPs(e.AddrIPv6, v6)
+			}
+		}
+		if p, ok := parseServiceEntry(e, selfEndpointID); ok {
+			peers = append(peers, p)
+		}
+	}
+	return peers
+}
+
+// browseUnicastMDNS sends QU (unicast-response) mDNS PTR queries from an ephemeral UDP socket
+// so responses arrive even through firewalls blocking unsolicited multicast, and assembles split records.
+func browseUnicastMDNS(ctx context.Context, selfEndpointID string, ifaces []net.Interface, onPeer func(Peer)) {
+	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4zero, Port: 0})
+	if err != nil {
+		return
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = udpConn.Close()
+		case <-done:
+		}
+	}()
+
+	pc := ipv4.NewPacketConn(udpConn)
+	m := new(dns.Msg)
+	m.Question = []dns.Question{
+		{Name: protocol.ServiceType + ".local.", Qtype: dns.TypePTR, Qclass: dns.ClassINET | 0x8000},
+	}
+	queryBuf, err := m.Pack()
+	if err != nil {
+		return
+	}
+	dst := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
+
+	sendQueries := func() {
+		if len(ifaces) == 0 {
+			_, _ = udpConn.WriteToUDP(queryBuf, dst)
+			return
+		}
+		for _, ifi := range ifaces {
+			_, _ = pc.WriteTo(queryBuf, &ipv4.ControlMessage{IfIndex: ifi.Index}, dst)
+		}
+	}
+
+	go func() {
+		sendQueries()
+		ticker := time.NewTicker(1500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-ticker.C:
+				sendQueries()
+			}
+		}
+	}()
+
+	cache := newMDNSCache()
+	buf := make([]byte, 65536)
+	for {
+		n, _, err := udpConn.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		var msg dns.Msg
+		if err := msg.Unpack(buf[:n]); err != nil {
+			continue
+		}
+		for _, p := range cache.ingest(&msg, selfEndpointID) {
+			onPeer(p)
+		}
+	}
 }

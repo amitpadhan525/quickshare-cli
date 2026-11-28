@@ -45,10 +45,11 @@ func StartFastInit(ctx context.Context) (func(), error) {
 		FastInitUUID: dbus.MakeVariant(FastInitPayload()),
 	}
 
+	// Omit ServiceUUIDs so Flags (3B) + ServiceData (28B) stays at 31 bytes (legacy BLE ADV),
+	// rather than 35 bytes which forces BLE 5.0 Extended Advertising that many phones ignore.
 	adv := &leAdvertisement{
-		advType:      "broadcast",
-		serviceUUIDs: []string{FastInitUUID},
-		serviceData:  svcData,
+		advType:     "broadcast",
+		serviceData: svcData,
 	}
 	if err := exportAdvertisement(conn, advPath, adv); err != nil {
 		_ = conn.Close()

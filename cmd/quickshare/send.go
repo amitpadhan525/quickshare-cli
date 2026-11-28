@@ -242,7 +242,7 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 		return discovery.Peer{}, err
 	}
 	if len(peers) == 0 {
-		return discovery.Peer{}, errors.New("no Quick Share devices found (ensure target is set to Everyone and on the same Wi-Fi/LAN, or use --qr)")
+		return discovery.Peer{}, errors.New("no Quick Share devices found (set target to Everyone on the same Wi-Fi network, or use --qr; note that Android phones hosting a hotspot often do not advertise mDNS)")
 	}
 
 	fmt.Println("Found devices:")

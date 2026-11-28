@@ -50,6 +50,9 @@ func runDiscover(ctx context.Context, args []string, appCfg config.Config) error
 	}
 	if len(seen) == 0 {
 		fmt.Println("No Quick Share devices found on the local network.")
+		fmt.Println("Tips:")
+		fmt.Println("  - Ensure Quick Share visibility is set to \"Everyone\" on the target device.")
+		fmt.Println("  - Note: Android phones hosting a Wi-Fi hotspot often do not advertise mDNS on the hotspot interface; connect both devices to the same Wi-Fi router or use \"quickshare send --qr\".")
 	}
 	return nil
 }
