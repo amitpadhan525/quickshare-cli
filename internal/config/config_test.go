@@ -15,6 +15,9 @@ func TestDefaultDownloadDirIsQuickshareInHome(t *testing.T) {
 	if cfg.Port != 45333 {
 		t.Fatalf("Port = %d, want 45333", cfg.Port)
 	}
+	if !cfg.BetaOfflineTransport {
+		t.Fatalf("expected BetaOfflineTransport default to be true")
+	}
 }
 
 func TestLoadOrCreateAndSet(t *testing.T) {

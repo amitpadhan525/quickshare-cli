@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/bt"
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
@@ -16,6 +17,7 @@ func runDiscover(ctx context.Context, args []string, appCfg config.Config) error
 	fs := flag.NewFlagSet("discover", flag.ContinueOnError)
 	defaultDur := time.Duration(appCfg.ScanTimeoutSeconds) * time.Second
 	timeout := fs.Duration("timeout", defaultDur, "How long to scan for devices")
+	beta := fs.Bool("beta", appCfg.BetaOfflineTransport, "[BETA] Also scan BLE 0xFEF3 advertisements")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -28,22 +30,36 @@ func runDiscover(ctx context.Context, args []string, appCfg config.Config) error
 	scanCtx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 
-	fmt.Printf("Scanning for Quick Share devices (%s)...\n", *timeout)
+	if *beta {
+		fmt.Printf("Scanning for Quick Share devices (%s, Wi-Fi + BLE [BETA])...\n", *timeout)
+	} else {
+		fmt.Printf("Scanning for Quick Share devices (%s)...\n", *timeout)
+	}
 
 	var mu sync.Mutex
-	seen := make(map[string]struct{})
-	err = discovery.Browse(scanCtx, selfID, func(p discovery.Peer) {
+	seen := make(map[string]discovery.Peer)
+	err = discovery.BrowseAll(scanCtx, selfID, *beta, func(p discovery.Peer) {
 		mu.Lock()
 		defer mu.Unlock()
-		if _, ok := seen[p.EndpointID]; ok {
-			return
+		if existing, ok := seen[p.EndpointID]; ok {
+			merged := existing.Merge(p)
+			seen[p.EndpointID] = merged
+			if existing.ViaWiFi == merged.ViaWiFi && existing.ViaBLE == merged.ViaBLE {
+				return
+			}
+			p = merged
+		} else {
+			seen[p.EndpointID] = p
 		}
-		seen[p.EndpointID] = struct{}{}
 		name := p.Name
 		if name == "" {
 			name = "<hidden>"
 		}
-		fmt.Printf("  %-24s  type=%-8s  id=%s  addrs=%v\n", name, p.DeviceType, p.EndpointID, p.Addrs())
+		targetInfo := fmt.Sprintf("%v", p.Addrs())
+		if len(p.Addrs()) == 0 && p.HasBTAddr {
+			targetInfo = "BT " + bt.FormatMAC(p.BTAddr)
+		}
+		fmt.Printf("  %-24s  [%-9s]  type=%-8s  id=%s  addr=%s\n", name, p.TransportLabel(), p.DeviceType, p.EndpointID, targetInfo)
 	})
 	if err != nil && ctx.Err() == nil {
 		return err

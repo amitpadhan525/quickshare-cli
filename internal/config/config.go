@@ -14,29 +14,31 @@ import (
 
 // Config stores persistent settings for quickshare-cli.
 type Config struct {
-	DeviceName         string `json:"device_name"`
-	DeviceType         string `json:"device_type"`
-	DownloadDir        string `json:"download_dir"`
-	Port               int    `json:"port"`
-	AutoAccept         bool   `json:"auto_accept"`
-	ScanTimeoutSeconds int    `json:"scan_timeout_seconds"`
-	QRTimeoutSeconds   int    `json:"qr_timeout_seconds"`
-	SaveReceivedText   bool   `json:"save_received_text"`
-	Verbose            bool   `json:"verbose"`
+	DeviceName           string `json:"device_name"`
+	DeviceType           string `json:"device_type"`
+	DownloadDir          string `json:"download_dir"`
+	Port                 int    `json:"port"`
+	AutoAccept           bool   `json:"auto_accept"`
+	ScanTimeoutSeconds   int    `json:"scan_timeout_seconds"`
+	QRTimeoutSeconds     int    `json:"qr_timeout_seconds"`
+	SaveReceivedText     bool   `json:"save_received_text"`
+	BetaOfflineTransport bool   `json:"beta_offline_transport"`
+	Verbose              bool   `json:"verbose"`
 }
 
 // Default returns the default configuration with DownloadDir set to ~/quickshare.
 func Default() Config {
 	return Config{
-		DeviceName:         defaultHostname(),
-		DeviceType:         "laptop",
-		DownloadDir:        DefaultDownloadDir(),
-		Port:               45333,
-		AutoAccept:         false,
-		ScanTimeoutSeconds: 5,
-		QRTimeoutSeconds:   120,
-		SaveReceivedText:   false,
-		Verbose:            false,
+		DeviceName:           defaultHostname(),
+		DeviceType:           "laptop",
+		DownloadDir:          DefaultDownloadDir(),
+		Port:                 45333,
+		AutoAccept:           false,
+		ScanTimeoutSeconds:   5,
+		QRTimeoutSeconds:     120,
+		SaveReceivedText:     false,
+		BetaOfflineTransport: true,
+		Verbose:              false,
 	}
 }
 
@@ -167,6 +169,12 @@ func (c *Config) Set(key, value string) error {
 			return fmt.Errorf("save_received_text must be true or false, got %q", val)
 		}
 		c.SaveReceivedText = b
+	case "beta_offline_transport":
+		b, err := strconv.ParseBool(val)
+		if err != nil {
+			return fmt.Errorf("beta_offline_transport must be true or false, got %q", val)
+		}
+		c.BetaOfflineTransport = b
 	case "verbose":
 		b, err := strconv.ParseBool(val)
 		if err != nil {

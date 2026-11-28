@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 	"github.com/godbus/dbus/v5"
@@ -20,13 +22,24 @@ const (
 	bluezService      = "org.bluez"
 	bluezRootPath     = dbus.ObjectPath("/")
 	dbusObjMgrIface   = "org.freedesktop.DBus.ObjectManager"
+	dbusPropsIface    = "org.freedesktop.DBus.Properties"
 	bluezAdapterIface = "org.bluez.Adapter1"
+	bluezDeviceIface  = "org.bluez.Device1"
 	bluezAdvMgrIface  = "org.bluez.LEAdvertisingManager1"
 	bluezAdvIface     = "org.bluez.LEAdvertisement1"
 	bluezGattMgrIface = "org.bluez.GattManager1"
 	bluezGattSvcIface = "org.bluez.GattService1"
 	bluezGattChrIface = "org.bluez.GattCharacteristic1"
 )
+
+// ScannedPeer describes a Quick Share endpoint discovered via BLE 0xFEF3.
+type ScannedPeer struct {
+	EndpointID   string
+	EndpointInfo *protocol.EndpointInfo
+	BTAddr       [6]byte
+	HasBTAddr    bool
+	BLEPath      string
+}
 
 var advSeq atomic.Uint64
 
@@ -95,7 +108,8 @@ func StartReceiverAdvert(ctx context.Context, endpointID string, info *protocol.
 		return nil, err
 	}
 
-	fullSD, err := ReceiverServiceData(endpointID, info)
+	btMAC, _ := LocalAdapterMAC()
+	fullSD, err := ReceiverServiceDataWithMAC(endpointID, info, btMAC)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -239,6 +253,286 @@ func findBluezAdapter() (*dbus.Conn, dbus.ObjectPath, byte, error) {
 
 	_ = conn.Close()
 	return nil, "", 0, errors.New("Bluetooth adapter is powered off")
+}
+
+// LocalAdapterMAC returns the powered BlueZ adapter's BR/EDR MAC address.
+func LocalAdapterMAC() ([6]byte, bool) {
+	conn, adapterPath, _, err := findBluezAdapter()
+	if err != nil {
+		return [6]byte{}, false
+	}
+	defer conn.Close()
+	v, err := conn.Object(bluezService, adapterPath).GetProperty(bluezAdapterIface + ".Address")
+	if err != nil {
+		return [6]byte{}, false
+	}
+	s, _ := v.Value().(string)
+	mac, ok := parseMACString(s)
+	return mac, ok
+}
+
+func parseMACString(s string) ([6]byte, bool) {
+	parts := strings.Split(strings.TrimSpace(s), ":")
+	if len(parts) != 6 {
+		return [6]byte{}, false
+	}
+	var out [6]byte
+	for i, p := range parts {
+		b, err := strconv.ParseUint(p, 16, 8)
+		if err != nil {
+			return [6]byte{}, false
+		}
+		out[i] = byte(b)
+	}
+	return out, out != ([6]byte{})
+}
+
+// ScanPeers scans via BlueZ LE discovery for nearby Quick Share 0xFEF3 devices
+// (decoding full advertisements or fetching Slot-0 over GATT for 15-byte headers).
+func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPeer)) error {
+	conn, adapterPath, _, err := findBluezAdapter()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	sigCh := make(chan *dbus.Signal, 64)
+	conn.Signal(sigCh)
+	_ = conn.AddMatchSignal(dbus.WithMatchInterface(dbusObjMgrIface), dbus.WithMatchMember("InterfacesAdded"))
+	_ = conn.AddMatchSignal(dbus.WithMatchInterface(dbusPropsIface), dbus.WithMatchMember("PropertiesChanged"), dbus.WithMatchArg(0, bluezDeviceIface))
+
+	adapter := conn.Object(bluezService, adapterPath)
+	filter := map[string]dbus.Variant{
+		"Transport":     dbus.MakeVariant("le"),
+		"DuplicateData": dbus.MakeVariant(true),
+	}
+	if call := adapter.CallWithContext(ctx, bluezAdapterIface+".SetDiscoveryFilter", 0, filter); call.Err != nil {
+		_ = adapter.CallWithContext(ctx, bluezAdapterIface+".SetDiscoveryFilter", 0, map[string]dbus.Variant{
+			"Transport": dbus.MakeVariant("le"),
+		})
+	}
+	if call := adapter.CallWithContext(ctx, bluezAdapterIface+".StartDiscovery", 0); call.Err != nil {
+		return fmt.Errorf("start BLE discovery: %w", call.Err)
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+		defer cancel()
+		_ = adapter.CallWithContext(stopCtx, bluezAdapterIface+".StopDiscovery", 0).Err
+	}()
+
+	var mu sync.Mutex
+	gattBusy := make(map[dbus.ObjectPath]bool)
+	emittedHash := make(map[dbus.ObjectPath]string)
+
+	handleServiceData := func(devPath dbus.ObjectPath, svcData map[string]dbus.Variant, addrStr, addrType string) {
+		rawVar, ok := svcData[QuickShareUUID]
+		if !ok {
+			rawVar, ok = svcData[strings.ToUpper(QuickShareUUID)]
+		}
+		if !ok {
+			return
+		}
+		raw, ok := rawVar.Value().([]byte)
+		if !ok || len(raw) == 0 {
+			return
+		}
+		sigKey := fmt.Sprintf("%x", raw)
+		mu.Lock()
+		prev := emittedHash[devPath]
+		if prev == sigKey {
+			mu.Unlock()
+			return
+		}
+		emittedHash[devPath] = sigKey
+		mu.Unlock()
+
+		if len(raw) >= 24 {
+			if parsed, err := ParseReceiverServiceData(raw); err == nil && parsed.EndpointID != selfEndpointID {
+				sp := ScannedPeer{
+					EndpointID:   parsed.EndpointID,
+					EndpointInfo: parsed.EndpointInfo,
+					BTAddr:       parsed.BTAddr,
+					HasBTAddr:    parsed.HasBTAddr,
+					BLEPath:      string(devPath),
+				}
+				if !sp.HasBTAddr && addrType == "public" {
+					if mac, ok := parseMACString(addrStr); ok {
+						sp.BTAddr = mac
+						sp.HasBTAddr = true
+					}
+				}
+				onPeer(sp)
+				return
+			}
+		}
+
+		if len(raw) == 15 && MatchesHeaderBloom(raw) {
+			mu.Lock()
+			if gattBusy[devPath] {
+				mu.Unlock()
+				return
+			}
+			gattBusy[devPath] = true
+			mu.Unlock()
+
+			go func() {
+				defer func() {
+					mu.Lock()
+					delete(gattBusy, devPath)
+					mu.Unlock()
+				}()
+				slot0, pubMAC, err := readSlot0OverGATT(ctx, conn, devPath)
+				if err != nil {
+					return
+				}
+				parsed, err := ParseReceiverServiceData(slot0)
+				if err != nil || parsed.EndpointID == selfEndpointID {
+					return
+				}
+				sp := ScannedPeer{
+					EndpointID:   parsed.EndpointID,
+					EndpointInfo: parsed.EndpointInfo,
+					BTAddr:       parsed.BTAddr,
+					HasBTAddr:    parsed.HasBTAddr,
+					BLEPath:      string(devPath),
+				}
+				if !sp.HasBTAddr && pubMAC != ([6]byte{}) {
+					sp.BTAddr = pubMAC
+					sp.HasBTAddr = true
+				}
+				onPeer(sp)
+			}()
+		}
+	}
+
+	// Inspect already-cached BlueZ Device1 objects.
+	var managed map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	if err := conn.Object(bluezService, bluezRootPath).CallWithContext(ctx, dbusObjMgrIface+".GetManagedObjects", 0).Store(&managed); err == nil {
+		for p, ifaces := range managed {
+			if props, ok := ifaces[bluezDeviceIface]; ok {
+				if sd, ok := props["ServiceData"].Value().(map[string]dbus.Variant); ok {
+					addrStr, _ := props["Address"].Value().(string)
+					addrType, _ := props["AddressType"].Value().(string)
+					handleServiceData(p, sd, addrStr, addrType)
+				}
+			}
+		}
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case sig, ok := <-sigCh:
+			if !ok || sig == nil {
+				return nil
+			}
+			switch sig.Name {
+			case dbusObjMgrIface + ".InterfacesAdded":
+				if len(sig.Body) >= 2 {
+					devPath, _ := sig.Body[0].(dbus.ObjectPath)
+					ifaces, _ := sig.Body[1].(map[string]map[string]dbus.Variant)
+					if props, ok := ifaces[bluezDeviceIface]; ok {
+						if sd, ok := props["ServiceData"].Value().(map[string]dbus.Variant); ok {
+							addrStr, _ := props["Address"].Value().(string)
+							addrType, _ := props["AddressType"].Value().(string)
+							handleServiceData(devPath, sd, addrStr, addrType)
+						}
+					}
+				}
+			case dbusPropsIface + ".PropertiesChanged":
+				if len(sig.Body) >= 2 {
+					ifaceName, _ := sig.Body[0].(string)
+					if ifaceName != bluezDeviceIface {
+						continue
+					}
+					changed, _ := sig.Body[1].(map[string]dbus.Variant)
+					if sdVar, ok := changed["ServiceData"]; ok {
+						if sd, ok := sdVar.Value().(map[string]dbus.Variant); ok {
+							dev := conn.Object(bluezService, sig.Path)
+							addrStr := ""
+							addrType := ""
+							if v, err := dev.GetProperty(bluezDeviceIface + ".Address"); err == nil {
+								addrStr, _ = v.Value().(string)
+							}
+							if v, err := dev.GetProperty(bluezDeviceIface + ".AddressType"); err == nil {
+								addrType, _ = v.Value().(string)
+							}
+							handleServiceData(sig.Path, sd, addrStr, addrType)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func readSlot0OverGATT(parentCtx context.Context, conn *dbus.Conn, devPath dbus.ObjectPath) ([]byte, [6]byte, error) {
+	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
+	defer cancel()
+
+	dev := conn.Object(bluezService, devPath)
+	if call := dev.CallWithContext(ctx, bluezDeviceIface+".Connect", 0); call.Err != nil {
+		return nil, [6]byte{}, call.Err
+	}
+	defer func() {
+		dCtx, dCancel := context.WithTimeout(context.Background(), 1*time.Second)
+		defer dCancel()
+		_ = dev.CallWithContext(dCtx, bluezDeviceIface+".Disconnect", 0).Err
+	}()
+
+	var pubMAC [6]byte
+	if v, err := dev.GetProperty(bluezDeviceIface + ".AddressType"); err == nil {
+		if at, _ := v.Value().(string); at == "public" {
+			if av, err := dev.GetProperty(bluezDeviceIface + ".Address"); err == nil {
+				if s, ok := av.Value().(string); ok {
+					pubMAC, _ = parseMACString(s)
+				}
+			}
+		}
+	}
+
+	deadline := time.Now().Add(3500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return nil, pubMAC, ctx.Err()
+		}
+		if v, err := dev.GetProperty(bluezDeviceIface + ".ServicesResolved"); err == nil {
+			if resolved, _ := v.Value().(bool); resolved {
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, pubMAC, ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+
+	var managed map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	if err := conn.Object(bluezService, bluezRootPath).CallWithContext(ctx, dbusObjMgrIface+".GetManagedObjects", 0).Store(&managed); err != nil {
+		return nil, pubMAC, err
+	}
+	prefix := string(devPath) + "/"
+	for p, ifaces := range managed {
+		if !strings.HasPrefix(string(p), prefix) {
+			continue
+		}
+		chrProps, ok := ifaces[bluezGattChrIface]
+		if !ok {
+			continue
+		}
+		uuid, _ := chrProps["UUID"].Value().(string)
+		if !strings.EqualFold(uuid, Slot0CharUUID) {
+			continue
+		}
+		var out []byte
+		if err := conn.Object(bluezService, p).CallWithContext(ctx, bluezGattChrIface+".ReadValue", 0, map[string]dbus.Variant{}).Store(&out); err != nil {
+			return nil, pubMAC, err
+		}
+		return out, pubMAC, nil
+	}
+	return nil, pubMAC, errors.New("Slot-0 GATT characteristic not found")
 }
 
 type leAdvertisement struct {

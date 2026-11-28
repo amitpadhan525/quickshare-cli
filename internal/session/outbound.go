@@ -20,16 +20,18 @@ import (
 
 // OutboundRequest configures what to send in a Quick Share client session.
 type OutboundRequest struct {
-	LocalEndpointID string
-	LocalName       string
-	LocalDeviceType protocol.DeviceType
-	Files           []string
-	Text            string
-	TextIsURL       bool
-	QRPairing       *qr.PairingSession
-	OnPinReady      func(pinCode string)
-	OnAccepted      func()
-	OnProgress      func(progress TransferProgress)
+	LocalEndpointID  string
+	LocalName        string
+	LocalDeviceType  protocol.DeviceType
+	Files            []string
+	Text             string
+	TextIsURL        bool
+	QRPairing        *qr.PairingSession
+	AllowWifiUpgrade bool
+	OnStatus         func(msg string)
+	OnPinReady       func(pinCode string)
+	OnAccepted       func()
+	OnProgress       func(progress TransferProgress)
 }
 
 type outgoingFile struct {
@@ -44,7 +46,15 @@ type outgoingFile struct {
 // SendOutbound executes a Quick Share client/sender session over conn.
 func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error {
 	wc := newWireConn(conn)
-	defer wc.close()
+	upg := &upgradeState{
+		localID:     req.LocalEndpointID,
+		allowWifiAP: req.AllowWifiUpgrade,
+		onStatus:    req.OnStatus,
+	}
+	defer func() {
+		wc.close()
+		upg.closeAll()
+	}()
 
 	go func() {
 		select {
@@ -95,7 +105,16 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 
 	ver := connections.OfflineFrame_V1
 	ft := connections.V1Frame_CONNECTION_REQUEST
-	wifiLan := connections.ConnectionRequestFrame_WIFI_LAN
+	mediums := []connections.ConnectionRequestFrame_Medium{
+		connections.ConnectionRequestFrame_WIFI_LAN,
+	}
+	if req.AllowWifiUpgrade {
+		mediums = append(mediums,
+			connections.ConnectionRequestFrame_WIFI_HOTSPOT,
+			connections.ConnectionRequestFrame_WIFI_DIRECT,
+			connections.ConnectionRequestFrame_BLUETOOTH,
+		)
+	}
 	connReq := &connections.OfflineFrame{
 		Version: &ver,
 		V1: &connections.V1Frame{
@@ -104,7 +123,7 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 				EndpointId:   &req.LocalEndpointID,
 				EndpointName: &req.LocalName,
 				EndpointInfo: epInfoBytes,
-				Mediums:      []connections.ConnectionRequestFrame_Medium{wifiLan},
+				Mediums:      mediums,
 			},
 		},
 	}
@@ -169,6 +188,8 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 				if !frame.GetV1().GetKeepAlive().GetAck() {
 					_ = wc.sendKeepAlive(true)
 				}
+			case connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION:
+				upg.handleFrame(ctx, wc, frame)
 			case connections.V1Frame_DISCONNECTION:
 				return nil, errors.New("peer disconnected")
 			case connections.V1Frame_PAYLOAD_TRANSFER:
@@ -336,6 +357,8 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 					if !res.frame.GetV1().GetKeepAlive().GetAck() {
 						_ = wc.sendKeepAlive(true)
 					}
+				case connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION:
+					upg.handleFrame(ctx, wc, res.frame)
 				case connections.V1Frame_DISCONNECTION:
 					return errors.New("recipient disconnected during transfer")
 				case connections.V1Frame_PAYLOAD_TRANSFER:

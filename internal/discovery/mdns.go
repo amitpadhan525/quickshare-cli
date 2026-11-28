@@ -18,7 +18,7 @@ import (
 	"golang.org/x/net/ipv4"
 )
 
-// Peer represents a discovered Quick Share endpoint on the local network.
+// Peer represents a discovered Quick Share endpoint on the local network or BLE.
 type Peer struct {
 	EndpointID string
 	Name       string
@@ -28,14 +28,43 @@ type Peer struct {
 	IPs        []net.IP
 	Port       int
 	HostName   string
+	BTAddr     [6]byte
+	HasBTAddr  bool
+	ViaWiFi    bool
+	ViaBLE     bool
 }
 
-// Merge combines IPs and falls back to p.Name when other.Name is empty.
+// TransportLabel returns a human-readable transport badge for the discovered peer.
+func (p Peer) TransportLabel() string {
+	switch {
+	case p.ViaWiFi && p.ViaBLE:
+		return "Wi-Fi+BLE"
+	case p.ViaBLE:
+		return "BLE/BT"
+	default:
+		return "Wi-Fi"
+	}
+}
+
+// Merge combines IPs, Bluetooth MAC, and transport flags from other into p.
 func (p Peer) Merge(other Peer) Peer {
 	other.IPs = mergeIPs(p.IPs, other.IPs)
 	if other.Name == "" {
 		other.Name = p.Name
 	}
+	if other.Port == 0 && p.Port > 0 {
+		other.Port = p.Port
+		other.HostName = p.HostName
+	}
+	if !other.HasBTAddr && p.HasBTAddr {
+		other.BTAddr = p.BTAddr
+		other.HasBTAddr = true
+	}
+	if len(other.QRCodeData) == 0 && len(p.QRCodeData) > 0 {
+		other.QRCodeData = p.QRCodeData
+	}
+	other.ViaWiFi = p.ViaWiFi || other.ViaWiFi
+	other.ViaBLE = p.ViaBLE || other.ViaBLE
 	return other
 }
 
@@ -182,12 +211,45 @@ func (a *Advertiser) Close() {
 	}
 }
 
-// Browse listens for Quick Share peers until ctx is canceled.
-// On Linux with Bluetooth enabled, it also emits a 0xFE2C BLE FastInit wake-up
-// broadcast so nearby phones start advertising on mDNS.
+// Browse listens for Quick Share peers over mDNS until ctx is canceled.
 func Browse(ctx context.Context, selfEndpointID string, onPeer func(Peer)) error {
+	return BrowseAll(ctx, selfEndpointID, false, onPeer)
+}
+
+// BrowseAll listens for Quick Share peers over mDNS and (when includeBLE is true) BLE 0xFEF3.
+func BrowseAll(ctx context.Context, selfEndpointID string, includeBLE bool, onPeer func(Peer)) error {
 	if stopBLE, err := ble.StartFastInit(ctx); err == nil && stopBLE != nil {
 		defer stopBLE()
+	}
+
+	if includeBLE {
+		go func() {
+			_ = ble.ScanPeers(ctx, selfEndpointID, func(sp ble.ScannedPeer) {
+				name := ""
+				var devType protocol.DeviceType
+				var visible bool
+				var qrData []byte
+				if sp.EndpointInfo != nil {
+					name = sp.EndpointInfo.Name
+					devType = sp.EndpointInfo.DeviceType
+					visible = sp.EndpointInfo.Visible
+					qrData = sp.EndpointInfo.QRCodeData
+				}
+				if name == "" && len(qrData) == 0 {
+					name = "Quick Share (" + sp.EndpointID + ")"
+				}
+				onPeer(Peer{
+					EndpointID: sp.EndpointID,
+					Name:       name,
+					DeviceType: devType,
+					Visible:    visible,
+					QRCodeData: qrData,
+					BTAddr:     sp.BTAddr,
+					HasBTAddr:  sp.HasBTAddr,
+					ViaBLE:     true,
+				})
+			})
+		}()
 	}
 
 	ifaces := multicastInterfaces()
@@ -231,12 +293,17 @@ func Browse(ctx context.Context, selfEndpointID string, onPeer func(Peer)) error
 	return nil
 }
 
-// Discover collects unique peers found within the context deadline.
+// Discover collects unique mDNS peers found within the context deadline.
 func Discover(ctx context.Context, selfEndpointID string) ([]Peer, error) {
+	return DiscoverAll(ctx, selfEndpointID, false)
+}
+
+// DiscoverAll collects unique mDNS and (optionally) BLE peers found within the context deadline.
+func DiscoverAll(ctx context.Context, selfEndpointID string, includeBLE bool) ([]Peer, error) {
 	var mu sync.Mutex
 	byID := make(map[string]Peer)
 
-	err := Browse(ctx, selfEndpointID, func(p Peer) {
+	err := BrowseAll(ctx, selfEndpointID, includeBLE, func(p Peer) {
 		mu.Lock()
 		defer mu.Unlock()
 		if existing, ok := byID[p.EndpointID]; ok {
@@ -313,6 +380,7 @@ func parseServiceEntry(entry *zeroconf.ServiceEntry, selfEndpointID string) (Pee
 		IPs:        ips,
 		Port:       entry.Port,
 		HostName:   entry.HostName,
+		ViaWiFi:    true,
 	}, true
 }
 

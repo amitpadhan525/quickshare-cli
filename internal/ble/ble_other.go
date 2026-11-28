@@ -9,6 +9,15 @@ import (
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 )
 
+// ScannedPeer describes a Quick Share endpoint discovered via BLE 0xFEF3.
+type ScannedPeer struct {
+	EndpointID   string
+	EndpointInfo *protocol.EndpointInfo
+	BTAddr       [6]byte
+	HasBTAddr    bool
+	BLEPath      string
+}
+
 // StartFastInit is only implemented via BlueZ D-Bus on Linux.
 func StartFastInit(ctx context.Context) (func(), error) {
 	return nil, errors.New("BLE FastInit wake-up is only supported on Linux")
@@ -17,4 +26,14 @@ func StartFastInit(ctx context.Context) (func(), error) {
 // StartReceiverAdvert is only implemented via BlueZ D-Bus on Linux.
 func StartReceiverAdvert(ctx context.Context, endpointID string, info *protocol.EndpointInfo) (func(), error) {
 	return nil, errors.New("BLE receiver advertising is only supported on Linux")
+}
+
+// ScanPeers is only implemented via BlueZ D-Bus on Linux.
+func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPeer)) error {
+	return errors.New("BLE scanning is only supported on Linux")
+}
+
+// LocalAdapterMAC is only implemented via BlueZ D-Bus on Linux.
+func LocalAdapterMAC() ([6]byte, bool) {
+	return [6]byte{}, false
 }

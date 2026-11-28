@@ -14,7 +14,7 @@ import (
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 )
 
-var version = "0.1.11"
+var version = "0.2.0-beta.1"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -126,6 +126,7 @@ COMMANDS
         --port <port>     TCP listen port; 0 = automatic (default: 45333)
         --auto-accept     Accept incoming transfers without confirmation prompt
         --once            Exit after completing one transfer
+        --beta            [BETA] Enable BLE + Bluetooth RFCOMM + Wi-Fi Direct/Hotspot (default: %v)
         --verbose         Print detailed connection logs
 
   send
@@ -138,11 +139,13 @@ COMMANDS
         --url <url>       Send a URL instead of files
         --qr              Show a Quick Share QR code in terminal for Android pairing
         --timeout <dur>   Discovery timeout (default: 5s, or 2m with --qr)
+        --beta            [BETA] Enable BLE + Bluetooth RFCOMM + Wi-Fi Direct/Hotspot
 
   discover (scan, ls)
-      Scan the local network for visible Quick Share devices.
+      Scan the local network (and BLE in BETA mode) for visible Quick Share devices.
       Flags:
         --timeout <dur>   Scan duration (default: 5s)
+        --beta            [BETA] Also scan BLE 0xFEF3 advertisements
 
   config (cfg, settings)
       View or manage persistent configuration (%s).
@@ -153,15 +156,16 @@ COMMANDS
         config set <key> <value>   Update a setting persistently
 
       Config keys:
-        download_dir          Where received files are saved (default: %s)
-        device_name           Advertised device name
-        device_type           laptop | phone | tablet (default: laptop)
-        port                  Receiver TCP port, 0 = auto (default: 45333)
-        auto_accept           true | false (default: false)
-        scan_timeout_seconds  Default scan duration in seconds (default: 5)
-        qr_timeout_seconds    QR pairing wait timeout in seconds (default: 120)
-        save_received_text    Save received text snippets to .txt files (default: false)
-        verbose               Verbose receiver connection logs (default: false)
+        download_dir            Where received files are saved (default: %s)
+        device_name             Advertised device name
+        device_type             laptop | phone | tablet (default: laptop)
+        port                    Receiver TCP port, 0 = auto (default: 45333)
+        auto_accept             true | false (default: false)
+        scan_timeout_seconds    Default scan duration in seconds (default: 5)
+        qr_timeout_seconds      QR pairing wait timeout in seconds (default: 120)
+        save_received_text      Save received text snippets to .txt files (default: false)
+        beta_offline_transport  [BETA] Enable BLE/BT + Wi-Fi Direct/Hotspot upgrade (default: true)
+        verbose                 Verbose receiver connection logs (default: false)
 
   version                 Print version and OS/arch
   help                    Show this help message
@@ -192,5 +196,5 @@ NETWORK & FIREWALL NOTES
   - Both devices must be on the same Wi-Fi/LAN (mDNS UDP 5353 + TCP port 45333).
   - Set Android / Windows 11 Quick Share visibility to "Everyone" (or use --qr).
   - On Linux with ufw enabled: sudo ufw allow 45333/tcp
-`, version, dlDir, cfgPath, dlDir)
+`, version, dlDir, true, cfgPath, dlDir)
 }

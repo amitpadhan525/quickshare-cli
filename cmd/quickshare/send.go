@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/bt"
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
@@ -30,6 +31,7 @@ func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 	urlFlag := fsFlags.String("url", "", "Send a URL instead of files")
 	useQR := fsFlags.Bool("qr", false, "Display a Quick Share QR code for phone/tablet pairing")
 	timeout := fsFlags.Duration("timeout", 0, "Discovery timeout (default from config)")
+	beta := fsFlags.Bool("beta", appCfg.BetaOfflineTransport, "[BETA] Enable BLE/BT discovery & Wi-Fi Direct/Hotspot upgrade")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
 	}
@@ -69,6 +71,7 @@ func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 			files:      files,
 			useQR:      *useQR,
 			timeout:    effTimeout,
+			beta:       *beta,
 		})
 	}
 
@@ -84,6 +87,7 @@ func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 		textIsURL:  isURL,
 		useQR:      *useQR,
 		timeout:    effTimeout,
+		beta:       *beta,
 	})
 }
 
@@ -96,6 +100,7 @@ type sendConfig struct {
 	textIsURL  bool
 	useQR      bool
 	timeout    time.Duration
+	beta       bool
 }
 
 func executeSend(ctx context.Context, cfg sendConfig) error {
@@ -131,12 +136,12 @@ func executeSend(ctx context.Context, cfg sendConfig) error {
 		}
 	}
 
-	peer, err := findTargetPeer(ctx, endpointID, cfg.target, qrPairing, waitDur)
+	peer, err := findTargetPeer(ctx, endpointID, cfg.target, qrPairing, waitDur, cfg.beta)
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("Connecting to %q (%s, ID: %s)...\n", peer.Name, peer.DeviceType, peer.EndpointID)
+	fmt.Printf("Connecting to %q (%s, ID: %s, via %s)...\n", peer.Name, peer.DeviceType, peer.EndpointID, peer.TransportLabel())
 	return sendToPeer(ctx, endpointID, cfg, peer, qrPairing)
 }
 
@@ -145,7 +150,7 @@ func sendToPeer(ctx context.Context, endpointID string, cfg sendConfig, peer dis
 	if err != nil {
 		return err
 	}
-	conn, err := dialPeer(ctx, peer)
+	conn, err := dialPeer(ctx, peer, cfg.beta)
 	if err != nil {
 		return err
 	}
@@ -153,13 +158,21 @@ func sendToPeer(ctx context.Context, endpointID string, cfg sendConfig, peer dis
 
 	var progressPrinted bool
 	err = session.SendOutbound(ctx, conn, session.OutboundRequest{
-		LocalEndpointID: endpointID,
-		LocalName:       cfg.localName,
-		LocalDeviceType: devType,
-		Files:           cfg.files,
-		Text:            cfg.text,
-		TextIsURL:       cfg.textIsURL,
-		QRPairing:       qrPairing,
+		LocalEndpointID:  endpointID,
+		LocalName:        cfg.localName,
+		LocalDeviceType:  devType,
+		Files:            cfg.files,
+		Text:             cfg.text,
+		TextIsURL:        cfg.textIsURL,
+		QRPairing:        qrPairing,
+		AllowWifiUpgrade: cfg.beta,
+		OnStatus: func(msg string) {
+			if progressPrinted {
+				fmt.Println()
+				progressPrinted = false
+			}
+			fmt.Printf("  %s\n", msg)
+		},
 		OnPinReady: func(pin string) {
 			fmt.Printf("PIN Code: %s — confirm on %q\n", pin, peer.Name)
 		},
@@ -181,7 +194,7 @@ func sendToPeer(ctx context.Context, endpointID string, cfg sendConfig, peer dis
 	return nil
 }
 
-func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.PairingSession, waitDur time.Duration) (discovery.Peer, error) {
+func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.PairingSession, waitDur time.Duration, beta bool) (discovery.Peer, error) {
 	scanCtx, cancel := context.WithTimeout(ctx, waitDur)
 	defer cancel()
 
@@ -189,7 +202,7 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 		fmt.Println("Waiting for QR-paired device to appear on LAN...")
 		var matched discovery.Peer
 		var once sync.Once
-		browseErr := discovery.Browse(scanCtx, selfID, func(p discovery.Peer) {
+		browseErr := discovery.BrowseAll(scanCtx, selfID, beta, func(p discovery.Peer) {
 			if ok, decName := qrPairing.MatchEndpoint(p.QRCodeData, p.Name); ok {
 				if decName != "" {
 					p.Name = decName
@@ -216,7 +229,7 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 		fmt.Printf("Scanning for Quick Share target %q (up to %s)...\n", target, waitDur)
 		var matched discovery.Peer
 		var once sync.Once
-		browseErr := discovery.Browse(scanCtx, selfID, func(p discovery.Peer) {
+		browseErr := discovery.BrowseAll(scanCtx, selfID, beta, func(p discovery.Peer) {
 			if peerMatches(p, target) {
 				once.Do(func() {
 					matched = p
@@ -237,12 +250,12 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 	}
 
 	fmt.Printf("Scanning for nearby Quick Share devices (%s)...\n", waitDur)
-	peers, err := discovery.Discover(scanCtx, selfID)
+	peers, err := discovery.DiscoverAll(scanCtx, selfID, beta)
 	if err != nil && ctx.Err() == nil {
 		return discovery.Peer{}, err
 	}
 	if len(peers) == 0 {
-		return discovery.Peer{}, errors.New("no Quick Share devices found (set target to Everyone on the same Wi-Fi network, or use --qr; note that Android phones hosting a hotspot often do not advertise mDNS)")
+		return discovery.Peer{}, errors.New("no Quick Share devices found (set target to Everyone on the same Wi-Fi network, or enable Bluetooth/use --qr)")
 	}
 
 	fmt.Println("Found devices:")
@@ -251,7 +264,11 @@ func findTargetPeer(ctx context.Context, selfID, target string, qrPairing *qr.Pa
 		if name == "" {
 			name = "<hidden>"
 		}
-		fmt.Printf("  [%d] %-24s (%s, ID: %s, %v)\n", i+1, name, p.DeviceType, p.EndpointID, p.Addrs())
+		targetInfo := fmt.Sprintf("%v", p.Addrs())
+		if len(p.Addrs()) == 0 && p.HasBTAddr {
+			targetInfo = "BT " + bt.FormatMAC(p.BTAddr)
+		}
+		fmt.Printf("  [%d] %-24s [%s] (%s, ID: %s, %s)\n", i+1, name, p.TransportLabel(), p.DeviceType, p.EndpointID, targetInfo)
 	}
 	if len(peers) == 1 {
 		ok, err := promptYesNo(ctx, fmt.Sprintf("Send to %q? [y/N]: ", peers[0].Name))
@@ -283,15 +300,23 @@ func peerMatches(p discovery.Peer, target string) bool {
 	return p.Name != "" && strings.Contains(strings.ToLower(p.Name), t)
 }
 
-func dialPeer(ctx context.Context, p discovery.Peer) (net.Conn, error) {
+func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error) {
 	addrs := p.Addrs()
-	if len(addrs) == 0 {
-		return nil, fmt.Errorf("peer %s has no reachable IP addresses", p.Name)
+	if len(addrs) == 0 && (!beta || !p.HasBTAddr) {
+		return nil, fmt.Errorf("peer %s has no reachable IP or Bluetooth address", p.Name)
 	}
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
 	var lastErr error
 	for _, addr := range addrs {
 		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	if beta && p.HasBTAddr {
+		fmt.Printf("  [BETA] Connecting via Bluetooth RFCOMM (%s)...\n", bt.FormatMAC(p.BTAddr))
+		conn, err := bt.DialRFCOMM(ctx, p.BTAddr, bt.NearbySharingUUIDBytes())
 		if err == nil {
 			return conn, nil
 		}

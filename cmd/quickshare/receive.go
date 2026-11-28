@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"net"
@@ -13,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/bt"
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/sharing"
@@ -29,6 +29,7 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	port := fs.Int("port", appCfg.Port, "TCP port to listen on (0 = automatic)")
 	autoAccept := fs.Bool("auto-accept", appCfg.AutoAccept, "Automatically accept incoming transfers without prompting")
 	once := fs.Bool("once", false, "Exit after completing one transfer")
+	beta := fs.Bool("beta", appCfg.BetaOfflineTransport, "[BETA] Enable Bluetooth RFCOMM + Wi-Fi upgrade receiver")
 	verbose := fs.Bool("verbose", appCfg.Verbose, "Log incoming connection attempts")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -99,102 +100,143 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	var activeWG sync.WaitGroup
 	defer activeWG.Wait()
 
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
-				return nil
+	connCh := make(chan net.Conn, 8)
+	rxCtx, rxCancel := context.WithCancel(ctx)
+	defer rxCancel()
+
+	if *beta {
+		stopBT, btErr := bt.ListenRFCOMM(rxCtx, bt.NearbySharingUUID(), func(c net.Conn) {
+			select {
+			case connCh <- c:
+			case <-rxCtx.Done():
+				_ = c.Close()
 			}
-			return fmt.Errorf("accept connection: %w", err)
+		})
+		if btErr == nil && stopBT != nil {
+			defer stopBT()
+			fmt.Printf("  Bluetooth   : [BETA] RFCOMM listener active\n")
+		} else if btErr != nil && *verbose {
+			fmt.Printf("  Bluetooth   : RFCOMM inactive (%v)\n", btErr)
 		}
+	}
 
-		handle := func(c net.Conn) {
-			if *verbose {
-				fmt.Printf("\n[%s] Incoming TCP connection from %s\n", endpointID, c.RemoteAddr())
-			} else {
-				fmt.Printf("\nIncoming connection from %s, negotiating...\n", c.RemoteAddr())
-			}
-			var progressPrinted bool
-			err := session.HandleInbound(ctx, c, session.InboundCallbacks{
-				OutputDir: resolvedDir,
-				OnConsent: func(consentCtx context.Context, offer session.IncomingOffer) (bool, error) {
-					promptMu.Lock()
-					defer promptMu.Unlock()
-
-					fmt.Printf("\nIncoming Quick Share from %q (%s, ID: %s)\n",
-						offer.Remote.Name, offer.Remote.DeviceType, offer.Remote.EndpointID)
-					fmt.Printf("  PIN Code: %s\n", offer.PinCode)
-					if offer.IsText {
-						fmt.Printf("  Type    : %s (%s)\n", offer.TextType, offer.TextTitle)
-					} else {
-						fmt.Printf("  Files (%d):\n", len(offer.Files))
-						for _, f := range offer.Files {
-							fmt.Printf("    - %s (%s)\n", f.Name, humanBytes(f.Size))
-						}
-					}
-					if *autoAccept {
-						fmt.Println("  Auto-accepting transfer...")
-						return true, nil
-					}
-					senderHeader := fmt.Sprintf("From: %q (%s, ID: %s)  |  PIN: %s",
-						offer.Remote.Name, offer.Remote.DeviceType, offer.Remote.EndpointID, offer.PinCode)
-					var details []string
-					if offer.IsText {
-						details = append(details, fmt.Sprintf("Type: %s (%s)", offer.TextType, offer.TextTitle))
-					} else {
-						details = append(details, fmt.Sprintf("Files (%d) -> %s:", len(offer.Files), resolvedDir))
-						for _, f := range offer.Files {
-							details = append(details, fmt.Sprintf("  - %s (%s)", f.Name, humanBytes(f.Size)))
-						}
-					}
-					return tui.ConfirmTransfer(consentCtx, senderHeader, details, func(p string) (string, error) {
-						return promptLine(consentCtx, p)
-					})
-				},
-				OnProgress: func(p session.TransferProgress) {
-					progressPrinted = true
-					printProgress(p)
-				},
-				OnText: func(title string, kind sharing.TextMetadata_Type, content string) {
-					fmt.Printf("\nReceived %s (%s):\n%s\n", kind, title, content)
-					if appCfg.SaveReceivedText {
-						dest := session.UniqueDestPath(resolvedDir, fmt.Sprintf("quickshare-%s.txt", time.Now().Format("2006-01-02-150405")))
-						if wErr := os.WriteFile(dest, []byte(content), 0o644); wErr == nil {
-							fmt.Printf("  Saved text: %s\n", dest)
-						} else {
-							fmt.Fprintf(os.Stderr, "  Failed to save text: %v\n", wErr)
-						}
-					}
-				},
-				OnFileDone: func(item session.FileItem) {
-					if progressPrinted {
-						fmt.Println()
-						progressPrinted = false
-					}
-					fmt.Printf("  Saved: %s (%s)\n", item.DestPath, humanBytes(item.Size))
-				},
-			})
-			if progressPrinted {
-				fmt.Println()
-			}
-			if err != nil {
-				if ctx.Err() == nil {
-					fmt.Fprintf(os.Stderr, "Transfer ended with error: %v\n", err)
-				}
+	go func() {
+		for {
+			conn, aErr := ln.Accept()
+			if aErr != nil {
 				return
 			}
-			fmt.Println("Transfer complete.")
+			select {
+			case connCh <- conn:
+			case <-rxCtx.Done():
+				_ = conn.Close()
+				return
+			}
 		}
+	}()
 
-		if *once {
-			handle(conn)
-			return nil
+	handle := func(c net.Conn) {
+		if *verbose {
+			fmt.Printf("\n[%s] Incoming %s connection from %s\n", endpointID, c.RemoteAddr().Network(), c.RemoteAddr())
+		} else {
+			fmt.Printf("\nIncoming connection from %s (%s), negotiating...\n", c.RemoteAddr(), c.RemoteAddr().Network())
 		}
-		activeWG.Add(1)
-		go func(c net.Conn) {
-			defer activeWG.Done()
-			handle(c)
-		}(conn)
+		var progressPrinted bool
+		err := session.HandleInbound(ctx, c, session.InboundCallbacks{
+			OutputDir:        resolvedDir,
+			LocalEndpointID:  endpointID,
+			AllowWifiUpgrade: *beta,
+			OnStatus: func(msg string) {
+				if progressPrinted {
+					fmt.Println()
+					progressPrinted = false
+				}
+				fmt.Printf("  %s\n", msg)
+			},
+			OnConsent: func(consentCtx context.Context, offer session.IncomingOffer) (bool, error) {
+				promptMu.Lock()
+				defer promptMu.Unlock()
+
+				fmt.Printf("\nIncoming Quick Share from %q (%s, ID: %s)\n",
+					offer.Remote.Name, offer.Remote.DeviceType, offer.Remote.EndpointID)
+				fmt.Printf("  PIN Code: %s\n", offer.PinCode)
+				if offer.IsText {
+					fmt.Printf("  Type    : %s (%s)\n", offer.TextType, offer.TextTitle)
+				} else {
+					fmt.Printf("  Files (%d):\n", len(offer.Files))
+					for _, f := range offer.Files {
+						fmt.Printf("    - %s (%s)\n", f.Name, humanBytes(f.Size))
+					}
+				}
+				if *autoAccept {
+					fmt.Println("  Auto-accepting transfer...")
+					return true, nil
+				}
+				senderHeader := fmt.Sprintf("From: %q (%s, ID: %s)  |  PIN: %s",
+					offer.Remote.Name, offer.Remote.DeviceType, offer.Remote.EndpointID, offer.PinCode)
+				var details []string
+				if offer.IsText {
+					details = append(details, fmt.Sprintf("Type: %s (%s)", offer.TextType, offer.TextTitle))
+				} else {
+					details = append(details, fmt.Sprintf("Files (%d) -> %s:", len(offer.Files), resolvedDir))
+					for _, f := range offer.Files {
+						details = append(details, fmt.Sprintf("  - %s (%s)", f.Name, humanBytes(f.Size)))
+					}
+				}
+				return tui.ConfirmTransfer(consentCtx, senderHeader, details, func(p string) (string, error) {
+					return promptLine(consentCtx, p)
+				})
+			},
+			OnProgress: func(p session.TransferProgress) {
+				progressPrinted = true
+				printProgress(p)
+			},
+			OnText: func(title string, kind sharing.TextMetadata_Type, content string) {
+				fmt.Printf("\nReceived %s (%s):\n%s\n", kind, title, content)
+				if appCfg.SaveReceivedText {
+					dest := session.UniqueDestPath(resolvedDir, fmt.Sprintf("quickshare-%s.txt", time.Now().Format("2006-01-02-150405")))
+					if wErr := os.WriteFile(dest, []byte(content), 0o644); wErr == nil {
+						fmt.Printf("  Saved text: %s\n", dest)
+					} else {
+						fmt.Fprintf(os.Stderr, "  Failed to save text: %v\n", wErr)
+					}
+				}
+			},
+			OnFileDone: func(item session.FileItem) {
+				if progressPrinted {
+					fmt.Println()
+					progressPrinted = false
+				}
+				fmt.Printf("  Saved: %s (%s)\n", item.DestPath, humanBytes(item.Size))
+			},
+		})
+		if progressPrinted {
+			fmt.Println()
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				fmt.Fprintf(os.Stderr, "Transfer ended with error: %v\n", err)
+			}
+			return
+		}
+		fmt.Println("Transfer complete.")
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case conn := <-connCh:
+			if *once {
+				handle(conn)
+				return nil
+			}
+			activeWG.Add(1)
+			go func(c net.Conn) {
+				defer activeWG.Done()
+				handle(c)
+			}(conn)
+		}
 	}
 }
 

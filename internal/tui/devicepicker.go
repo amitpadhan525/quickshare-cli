@@ -44,6 +44,11 @@ type dpModel struct {
 // PickDevice runs a live mDNS scan and lets the user click or press a number (no Enter needed)
 // as soon as the target device appears.
 func PickDevice(ctx context.Context, selfID string, scanDur time.Duration) (DevicePickerResult, error) {
+	return PickDeviceWithBLE(ctx, selfID, scanDur, false)
+}
+
+// PickDeviceWithBLE runs a live mDNS (and optional BETA BLE) scan and lets the user select a target immediately.
+func PickDeviceWithBLE(ctx context.Context, selfID string, scanDur time.Duration, includeBLE bool) (DevicePickerResult, error) {
 	if scanDur <= 0 {
 		scanDur = 5 * time.Second
 	}
@@ -52,7 +57,7 @@ func PickDevice(ctx context.Context, selfID string, scanDur time.Duration) (Devi
 	defer cancel()
 
 	go func() {
-		bErr := discovery.Browse(scanCtx, selfID, func(peer discovery.Peer) {
+		bErr := discovery.BrowseAll(scanCtx, selfID, includeBLE, func(peer discovery.Peer) {
 			select {
 			case events <- peerFoundMsg(peer):
 			case <-scanCtx.Done():
@@ -295,7 +300,11 @@ func (m *dpModel) View() string {
 			if i == m.cursor {
 				prefix = "▸ "
 			}
-			text := fmt.Sprintf("%s[%d] %-20s (%s, ID: %s, %v)", prefix, i+1, name, p.DeviceType, p.EndpointID, p.Addrs())
+			targetInfo := fmt.Sprintf("%v", p.Addrs())
+			if len(p.Addrs()) == 0 && p.HasBTAddr {
+				targetInfo = fmt.Sprintf("BT %02X:%02X:%02X:%02X:%02X:%02X", p.BTAddr[0], p.BTAddr[1], p.BTAddr[2], p.BTAddr[3], p.BTAddr[4], p.BTAddr[5])
+			}
+			text := fmt.Sprintf("%s[%d] %-20s [%s] (%s, ID: %s, %s)", prefix, i+1, name, p.TransportLabel(), p.DeviceType, p.EndpointID, targetInfo)
 			var rendered string
 			if i == m.cursor {
 				rendered = activeStyle.Render(text)

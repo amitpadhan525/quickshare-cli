@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/bt"
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
@@ -22,9 +23,13 @@ import (
 
 func runInteractive(ctx context.Context, appCfg *config.Config, cfgPath string) error {
 	for {
+		betaTag := "OFF"
+		if appCfg.BetaOfflineTransport {
+			betaTag = "ON [BETA]"
+		}
 		choice, err := tui.SelectMenu(ctx,
-			"Quick Share CLI",
-			fmt.Sprintf("Device: %s (%s) | Save folder: %s", appCfg.DeviceName, appCfg.DeviceType, appCfg.DownloadDir),
+			"Quick Share CLI ("+version+")",
+			fmt.Sprintf("Device: %s (%s) | Save: %s | Offline BT/BLE: %s", appCfg.DeviceName, appCfg.DeviceType, appCfg.DownloadDir, betaTag),
 			[]tui.MenuOption{
 				{Key: "1", Label: "Send", Desc: "Pick files in terminal file manager, then select device", Value: "send"},
 				{Key: "2", Label: "Receive", Desc: "Accept incoming files into " + appCfg.DownloadDir, Value: "receive"},
@@ -100,7 +105,7 @@ func interactiveSendFlow(ctx context.Context, appCfg config.Config) (bool, error
 		if err != nil {
 			return false, err
 		}
-		peer, qrMode, backToFiles, exitNow, err := pickSendTarget(ctx, endpointID, time.Duration(appCfg.ScanTimeoutSeconds)*time.Second)
+		peer, qrMode, backToFiles, exitNow, err := pickSendTarget(ctx, endpointID, time.Duration(appCfg.ScanTimeoutSeconds)*time.Second, appCfg.BetaOfflineTransport)
 		if err != nil {
 			return false, err
 		}
@@ -121,7 +126,7 @@ func interactiveSendFlow(ctx context.Context, appCfg config.Config) (bool, error
 				fmt.Fprintf(os.Stderr, "Transfer failed: %v\n", err)
 			}
 		} else {
-			fmt.Printf("Connecting to %q (%s, ID: %s)...\n", peer.Name, peer.DeviceType, peer.EndpointID)
+			fmt.Printf("Connecting to %q (%s, ID: %s, via %s)...\n", peer.Name, peer.DeviceType, peer.EndpointID, peer.TransportLabel())
 			if err := sendToPeer(ctx, endpointID, cfg, peer, nil); err != nil {
 				if ctx.Err() != nil {
 					return false, ctx.Err()
@@ -195,6 +200,7 @@ func chooseSendPayload(ctx context.Context, appCfg config.Config) (cfg sendConfi
 				localName:  appCfg.DeviceName,
 				devTypeStr: appCfg.DeviceType,
 				files:      files,
+				beta:       appCfg.BetaOfflineTransport,
 			}, false, false, nil
 		case "text":
 			pRes, pErr := tui.PromptText(ctx,
@@ -216,6 +222,7 @@ func chooseSendPayload(ctx context.Context, appCfg config.Config) (cfg sendConfi
 				localName:  appCfg.DeviceName,
 				devTypeStr: appCfg.DeviceType,
 				text:       strings.TrimSpace(pRes.Value),
+				beta:       appCfg.BetaOfflineTransport,
 			}, false, false, nil
 		case "url":
 			pRes, pErr := tui.PromptText(ctx,
@@ -238,6 +245,7 @@ func chooseSendPayload(ctx context.Context, appCfg config.Config) (cfg sendConfi
 				devTypeStr: appCfg.DeviceType,
 				text:       strings.TrimSpace(pRes.Value),
 				textIsURL:  true,
+				beta:       appCfg.BetaOfflineTransport,
 			}, false, false, nil
 		case "path":
 			pRes, pErr := tui.PromptText(ctx,
@@ -265,19 +273,20 @@ func chooseSendPayload(ctx context.Context, appCfg config.Config) (cfg sendConfi
 				localName:  appCfg.DeviceName,
 				devTypeStr: appCfg.DeviceType,
 				files:      files,
+				beta:       appCfg.BetaOfflineTransport,
 			}, false, false, nil
 		}
 	}
 }
 
-func pickSendTarget(ctx context.Context, endpointID string, scanDur time.Duration) (peer discovery.Peer, qrMode bool, back bool, exitNow bool, err error) {
+func pickSendTarget(ctx context.Context, endpointID string, scanDur time.Duration, includeBLE bool) (peer discovery.Peer, qrMode bool, back bool, exitNow bool, err error) {
 	if scanDur <= 0 {
 		scanDur = 5 * time.Second
 	}
 
 	if tui.IsTTY() {
 		for {
-			res, pErr := tui.PickDevice(ctx, endpointID, scanDur)
+			res, pErr := tui.PickDeviceWithBLE(ctx, endpointID, scanDur, includeBLE)
 			if pErr != nil {
 				return discovery.Peer{}, false, false, false, pErr
 			}
@@ -299,7 +308,7 @@ func pickSendTarget(ctx context.Context, endpointID string, scanDur time.Duratio
 	for {
 		fmt.Printf("\nScanning for nearby Quick Share devices (%s)...\n", scanDur)
 		scanCtx, cancel := context.WithTimeout(ctx, scanDur)
-		peers, scanErr := discovery.Discover(scanCtx, endpointID)
+		peers, scanErr := discovery.DiscoverAll(scanCtx, endpointID, includeBLE)
 		cancel()
 		if scanErr != nil && ctx.Err() == nil {
 			return discovery.Peer{}, false, false, false, scanErr
@@ -354,7 +363,11 @@ func selectDeviceFromList(ctx context.Context, peers []discovery.Peer) (peer dis
 			if name == "" {
 				name = "<hidden>"
 			}
-			fmt.Printf("  [%d] %-24s (%s, ID: %s, %v)\n", i+1, name, p.DeviceType, p.EndpointID, p.Addrs())
+			targetInfo := fmt.Sprintf("%v", p.Addrs())
+			if len(p.Addrs()) == 0 && p.HasBTAddr {
+				targetInfo = "BT " + bt.FormatMAC(p.BTAddr)
+			}
+			fmt.Printf("  [%d] %-24s [%s] (%s, ID: %s, %s)\n", i+1, name, p.TransportLabel(), p.DeviceType, p.EndpointID, targetInfo)
 		}
 		fmt.Println("  [r] Rescan  [q] QR code  [b] Back  [0] Exit")
 
@@ -404,6 +417,7 @@ func promptSendPayload(ctx context.Context, appCfg config.Config) (cfg sendConfi
 			localName:  appCfg.DeviceName,
 			devTypeStr: appCfg.DeviceType,
 			timeout:    time.Duration(appCfg.ScanTimeoutSeconds) * time.Second,
+			beta:       appCfg.BetaOfflineTransport,
 		}
 		switch {
 		case strings.HasPrefix(rawInput, "text:"):
@@ -478,9 +492,10 @@ func interactiveSettingsFlow(ctx context.Context, appCfg *config.Config, cfgPath
 				{Key: "4", Label: fmt.Sprintf("port                 = %d", appCfg.Port), Value: "port"},
 				{Key: "5", Label: fmt.Sprintf("auto_accept          = %v", appCfg.AutoAccept), Value: "auto_accept"},
 				{Key: "6", Label: fmt.Sprintf("scan_timeout_seconds = %d", appCfg.ScanTimeoutSeconds), Value: "scan_timeout_seconds"},
-				{Key: "7", Label: fmt.Sprintf("qr_timeout_seconds   = %d", appCfg.QRTimeoutSeconds), Value: "qr_timeout_seconds"},
-				{Key: "8", Label: fmt.Sprintf("save_received_text   = %v", appCfg.SaveReceivedText), Value: "save_received_text"},
-				{Key: "9", Label: fmt.Sprintf("verbose              = %v", appCfg.Verbose), Value: "verbose"},
+				{Key: "7", Label: fmt.Sprintf("qr_timeout_seconds     = %d", appCfg.QRTimeoutSeconds), Value: "qr_timeout_seconds"},
+				{Key: "8", Label: fmt.Sprintf("save_received_text     = %v", appCfg.SaveReceivedText), Value: "save_received_text"},
+				{Key: "9", Label: fmt.Sprintf("beta_offline_transport = %v [BETA]", appCfg.BetaOfflineTransport), Value: "beta_offline_transport"},
+				{Key: "v", Label: fmt.Sprintf("verbose                = %v", appCfg.Verbose), Value: "verbose"},
 				{Key: "0", Label: "Back to main menu", Value: "back"},
 			},
 			func(p string) (string, error) { return promptLine(ctx, p) },

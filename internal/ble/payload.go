@@ -1,8 +1,10 @@
 package ble
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash/fnv"
 
@@ -44,6 +46,12 @@ func FastInitPayload() []byte {
 // mirroring the mDNS TXT "n=" EndpointInfo so phones merge BLE and mDNS targets and
 // connect back over Wi-Fi LAN TCP (all-zero BR/EDR MAC, no fake L2CAP PSM).
 func ReceiverServiceData(endpointID string, info *protocol.EndpointInfo) ([]byte, error) {
+	return ReceiverServiceDataWithMAC(endpointID, info, [6]byte{})
+}
+
+// ReceiverServiceDataWithMAC builds the 0xFEF3 Nearby Connections BLE advertisement payload
+// embedding btMAC (big-endian BR/EDR MAC) when non-zero so peers can also connect over RFCOMM.
+func ReceiverServiceDataWithMAC(endpointID string, info *protocol.EndpointInfo, btMAC [6]byte) ([]byte, error) {
 	if len(endpointID) != 4 {
 		endpointID = "QS00"
 	}
@@ -74,14 +82,15 @@ func ReceiverServiceData(endpointID string, info *protocol.EndpointInfo) ([]byte
 	}
 
 	// Inner Nearby Connections offline BLE frame:
-	//   [0x23] [fc 9f 5e] [endpoint_id(4)] [len(einfo)(1)] [einfo] [mac+extra(8 zeros)]
+	//   [0x23] [fc 9f 5e] [endpoint_id(4)] [len(einfo)(1)] [einfo] [bt_mac(6)] [extra(2 zeros)]
 	data := make([]byte, 0, 1+3+4+1+len(einfo)+8)
 	data = append(data, protocol.PCP)
 	data = append(data, quickShareSvcHash[:]...)
 	data = append(data, endpointID[0], endpointID[1], endpointID[2], endpointID[3])
 	data = append(data, byte(len(einfo)))
 	data = append(data, einfo...)
-	data = append(data, make([]byte, 8)...)
+	data = append(data, btMAC[:]...)
+	data = append(data, 0x00, 0x00)
 
 	var token [2]byte
 	if _, err := rand.Read(token[:]); err != nil {
@@ -214,20 +223,9 @@ func murmur3X64Low(data []byte) uint64 {
 func ReceiverHeader(fullAdvert []byte, extended bool) []byte {
 	const nbits = 10 * 8
 	var bloom [10]byte
-	setElement := func(elem []byte) {
-		low := murmur3X64Low(elem)
-		hash1 := int32(uint32(low & 0xffffffff))
-		hash2 := int32(uint32((low >> 32) & 0xffffffff))
-		for i := int32(1); i <= 5; i++ {
-			combined := hash1 + i*hash2
-			if combined < 0 {
-				combined = ^combined
-			}
-			pos := int(uint32(combined)) % nbits
-			bloom[pos/8] |= 1 << uint(pos%8)
-		}
+	for _, pos := range nearbySharingBloomBits(nbits) {
+		bloom[pos/8] |= 1 << uint(pos%8)
 	}
-	setElement([]byte("NearbySharing"))
 
 	h := fnv.New32a()
 	_, _ = h.Write(fullAdvert)
@@ -243,4 +241,100 @@ func ReceiverHeader(fullAdvert []byte, extended bool) []byte {
 	out = append(out, bloom[:]...)
 	out = append(out, hashBuf[:]...)
 	return out
+}
+
+func nearbySharingBloomBits(nbits int) []int {
+	low := murmur3X64Low([]byte("NearbySharing"))
+	hash1 := int32(uint32(low & 0xffffffff))
+	hash2 := int32(uint32((low >> 32) & 0xffffffff))
+	bits := make([]int, 0, 5)
+	for i := int32(1); i <= 5; i++ {
+		combined := hash1 + i*hash2
+		if combined < 0 {
+			combined = ^combined
+		}
+		bits = append(bits, int(uint32(combined))%nbits)
+	}
+	return bits
+}
+
+// MatchesHeaderBloom checks whether a 15-byte BLE v2 0xFEF3 header advertises NearbySharing.
+func MatchesHeaderBloom(hdr []byte) bool {
+	if len(hdr) != 15 {
+		return false
+	}
+	if (hdr[0] >> 5) != 2 {
+		return false
+	}
+	bloom := hdr[1:11]
+	for _, pos := range nearbySharingBloomBits(10 * 8) {
+		if bloom[pos/8]&(1<<uint(pos%8)) == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// ParsedAdvert holds the decoded contents of a Nearby Connections 0xFEF3 BLE advertisement.
+type ParsedAdvert struct {
+	EndpointID   string
+	EndpointInfo *protocol.EndpointInfo
+	BTAddr       [6]byte
+	HasBTAddr    bool
+}
+
+// ParseReceiverServiceData decodes a full 0xFEF3 BLE advertisement (or Slot-0 GATT characteristic value).
+func ParseReceiverServiceData(sd []byte) (*ParsedAdvert, error) {
+	if len(sd) < 10 {
+		return nil, fmt.Errorf("ble advertisement too short (%d bytes)", len(sd))
+	}
+
+	var inner []byte
+	switch {
+	case sd[0] == protocol.PCP && bytes.Equal(sd[1:4], quickShareSvcHash[:]):
+		inner = sd
+	case (sd[0]>>5) == 2 && len(sd) >= 12 && bytes.Equal(sd[1:4], quickShareSvcHash[:]):
+		dataLen := int(binary.BigEndian.Uint32(sd[4:8]))
+		if dataLen <= 0 || 8+dataLen > len(sd) {
+			return nil, fmt.Errorf("invalid BLE advertisement inner length %d (total %d)", dataLen, len(sd))
+		}
+		inner = sd[8 : 8+dataLen]
+	case (sd[0]>>5) == 2 && (sd[0]&0x08) != 0 && len(sd) >= 12 && sd[2] == protocol.PCP:
+		// Fast advertisement variant: [hdr(1)] [len(1)] [inner...]
+		dataLen := int(sd[1])
+		if dataLen <= 0 || 2+dataLen > len(sd) {
+			return nil, fmt.Errorf("invalid fast BLE advertisement inner length %d", dataLen)
+		}
+		inner = sd[2 : 2+dataLen]
+	default:
+		return nil, errors.New("not a NearbySharing 0xFEF3 advertisement")
+	}
+
+	if len(inner) < 9 || inner[0] != protocol.PCP || !bytes.Equal(inner[1:4], quickShareSvcHash[:]) {
+		return nil, errors.New("inner BLE frame missing NearbySharing PCP header")
+	}
+	endpointID := string(inner[4:8])
+	infoLen := int(inner[8])
+	if 9+infoLen > len(inner) {
+		return nil, fmt.Errorf("truncated endpoint info in BLE frame (%d > %d)", 9+infoLen, len(inner))
+	}
+	epInfo, err := protocol.ParseEndpointInfo(inner[9 : 9+infoLen])
+	if err != nil {
+		return nil, err
+	}
+
+	res := &ParsedAdvert{
+		EndpointID:   endpointID,
+		EndpointInfo: epInfo,
+	}
+	rest := inner[9+infoLen:]
+	if len(rest) >= 6 {
+		var mac [6]byte
+		copy(mac[:], rest[:6])
+		if mac != ([6]byte{}) {
+			res.BTAddr = mac
+			res.HasBTAddr = true
+		}
+	}
+	return res, nil
 }

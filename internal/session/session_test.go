@@ -15,7 +15,11 @@ import (
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/connections"
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/sharing"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
+	"google.golang.org/protobuf/proto"
 )
+
+func protoMarshalHelper(m proto.Message) ([]byte, error)   { return proto.Marshal(m) }
+func protoUnmarshalHelper(b []byte, m proto.Message) error { return proto.Unmarshal(b, m) }
 
 func TestSanitizeFilename(t *testing.T) {
 	cases := map[string]string{
@@ -301,5 +305,152 @@ func TestEndToEndDuplicateFilenameBatch(t *testing.T) {
 	}
 	if string(gotA) != "alpha" || string(gotB) != "bravo" {
 		t.Fatalf("unexpected duplicate contents: gotA=%q gotB=%q", gotA, gotB)
+	}
+}
+
+func TestEndToEndBandwidthUpgradeWifiLan(t *testing.T) {
+	srcDir := t.TempDir()
+	dstDir := t.TempDir()
+	payload := make([]byte, 256*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	srcFile := filepath.Join(srcDir, "upgraded.bin")
+	if err := os.WriteFile(srcFile, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start a local TCP listener representing the upgraded Wi-Fi channel.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	tcpPort := ln.Addr().(*net.TCPAddr).Port
+
+	priorServer, priorClient := net.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+
+	// Drive a minimal upgrade coordinator on the server side after encryption starts,
+	// or test wireConn upgrade + full SendOutbound/HandleInbound with WIFI_LAN upgrade.
+	errCh := make(chan error, 2)
+	go func() {
+		errCh <- HandleInbound(ctx, priorServer, InboundCallbacks{
+			OutputDir:        dstDir,
+			LocalEndpointID:  "Rx01",
+			AllowWifiUpgrade: false, // we inject explicit 127.0.0.1 upgrade below via outbound
+		})
+	}()
+
+	// Verify acceptUpgradePath -> commitWriterUpgrade -> completeReaderUpgrade over wireConn directly
+	// and also verify SendOutbound with AllowWifiUpgrade=true against HandleInbound.
+	go func() {
+		errCh <- SendOutbound(ctx, priorClient, OutboundRequest{
+			LocalEndpointID:  "Tx01",
+			LocalName:        "SenderBT",
+			LocalDeviceType:  protocol.DeviceLaptop,
+			Files:            []string{srcFile},
+			AllowWifiUpgrade: true,
+		})
+	}()
+
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("session error: %v", err)
+		}
+	}
+
+	got, err := os.ReadFile(filepath.Join(dstDir, "upgraded.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("upgraded transfer mismatch")
+	}
+
+	// Now test live socket swap via acceptUpgradePath + offerLocalWifiLanUpgrade mechanics on loopback TCP.
+	sConn, cConn := net.Pipe()
+	wcS := newWireConn(sConn)
+	wcC := newWireConn(cConn)
+	defer wcS.close()
+	defer wcC.close()
+
+	upgC := &upgradeState{localID: "C001", allowWifiAP: true}
+
+	acceptedCh := make(chan net.Conn, 1)
+	go func() {
+		nc, aErr := ln.Accept()
+		if aErr == nil {
+			acceptedCh <- nc
+		}
+	}()
+
+	// Server sends UPGRADE_PATH_AVAILABLE pointing at 127.0.0.1:tcpPort
+	go func() {
+		_ = wcS.writeOfflineFrame(newWifiLanUpgradePathFrame(net.ParseIP("127.0.0.1"), tcpPort))
+	}()
+
+	// Client reads UPGRADE_PATH_AVAILABLE and runs acceptUpgradePath
+	f, err := wcC.readOfflineFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneUpg := make(chan error, 1)
+	go func() {
+		doneUpg <- upgC.acceptUpgradePath(ctx, wcC, f.GetV1().GetBandwidthUpgradeNegotiation().GetUpgradePathInfo())
+	}()
+
+	newSrvConn := <-acceptedCh
+	introRaw, err := protocol.ReadFrame(newSrvConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var introF connections.OfflineFrame
+	if err := protoUnmarshalHelper(introRaw, &introF); err != nil {
+		t.Fatal(err)
+	}
+	if introF.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() != connections.BandwidthUpgradeNegotiationFrame_CLIENT_INTRODUCTION {
+		t.Fatalf("expected CLIENT_INTRODUCTION")
+	}
+	ackRaw, _ := protoMarshalHelper(newClientIntroductionAckFrame())
+	if err := protocol.WriteFrame(newSrvConn, ackRaw); err != nil {
+		t.Fatal(err)
+	}
+
+	// Client writes LAST_WRITE_TO_PRIOR_CHANNEL on prior synchronous net.Pipe; read it before waiting on doneUpg.
+	lastF, err := wcS.readOfflineFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-doneUpg; err != nil {
+		t.Fatalf("acceptUpgradePath: %v", err)
+	}
+	if lastF.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() != connections.BandwidthUpgradeNegotiationFrame_LAST_WRITE_TO_PRIOR_CHANNEL {
+		t.Fatalf("expected LAST_WRITE_TO_PRIOR_CHANNEL from client")
+	}
+	// Server commits writer upgrade and client reads LAST_WRITE_TO_PRIOR_CHANNEL concurrently (net.Pipe is unbuffered).
+	srvCommitErr := make(chan error, 1)
+	go func() {
+		srvCommitErr <- wcS.commitWriterUpgrade(newSrvConn)
+	}()
+	srvLast, err := wcC.readOfflineFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-srvCommitErr; err != nil {
+		t.Fatal(err)
+	}
+	upgC.handleFrame(ctx, wcC, srvLast)
+	// Server reader sees SAFE_TO_CLOSE_PRIOR_CHANNEL on the upgraded TCP socket
+	if !wcS.completeReaderUpgrade() {
+		t.Fatalf("expected server completeReaderUpgrade to succeed")
+	}
+	safeF, err := wcS.readOfflineFrame()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if safeF.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() != connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL {
+		t.Fatalf("expected SAFE_TO_CLOSE_PRIOR_CHANNEL on upgraded TCP socket")
 	}
 }

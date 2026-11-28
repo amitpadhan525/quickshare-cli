@@ -118,3 +118,24 @@ func TestMDNSCacheAssemblesSplitPackets(t *testing.T) {
 		t.Fatalf("expected assembled peer Galaxy S24 (Sp01), got %+v", peers)
 	}
 }
+
+func TestPeerMergeWiFiAndBLE(t *testing.T) {
+	mac := [6]byte{0x11, 0x22, 0x33, 0x44, 0x55, 0x66}
+	blePeer := Peer{
+		EndpointID: "Mrg1",
+		Name:       "Phone",
+		BTAddr:     mac,
+		HasBTAddr:  true,
+		ViaBLE:     true,
+	}
+	wifiPeer := Peer{
+		EndpointID: "Mrg1",
+		IPs:        []net.IP{net.ParseIP("192.168.1.55")},
+		Port:       45333,
+		ViaWiFi:    true,
+	}
+	merged := blePeer.Merge(wifiPeer)
+	if merged.TransportLabel() != "Wi-Fi+BLE" || !merged.HasBTAddr || merged.Port != 45333 || merged.Name != "Phone" {
+		t.Fatalf("unexpected merged peer: %+v", merged)
+	}
+}

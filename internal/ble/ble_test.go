@@ -70,3 +70,40 @@ func TestReceiverServiceDataClampsLongName(t *testing.T) {
 		t.Fatalf("expected non-zero clamped einfo length")
 	}
 }
+
+func TestParseReceiverServiceDataAndHeaderBloom(t *testing.T) {
+	info := &protocol.EndpointInfo{
+		Name:       "Pixel 9 Pro",
+		DeviceType: protocol.DevicePhone,
+		Visible:    true,
+	}
+	mac := [6]byte{0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33}
+	sd, err := ReceiverServiceDataWithMAC("Px99", info, mac)
+	if err != nil {
+		t.Fatalf("ReceiverServiceDataWithMAC: %v", err)
+	}
+	parsed, err := ParseReceiverServiceData(sd)
+	if err != nil {
+		t.Fatalf("ParseReceiverServiceData: %v", err)
+	}
+	if parsed.EndpointID != "Px99" {
+		t.Fatalf("EndpointID = %q, want Px99", parsed.EndpointID)
+	}
+	if parsed.EndpointInfo.Name != "Pixel 9 Pro" || parsed.EndpointInfo.DeviceType != protocol.DevicePhone {
+		t.Fatalf("unexpected EndpointInfo: %+v", parsed.EndpointInfo)
+	}
+	if !parsed.HasBTAddr || parsed.BTAddr != mac {
+		t.Fatalf("BTAddr = %x (has=%v), want %x", parsed.BTAddr, parsed.HasBTAddr, mac)
+	}
+
+	hdr := ReceiverHeader(sd, false)
+	if !MatchesHeaderBloom(hdr) {
+		t.Fatalf("expected MatchesHeaderBloom to match NearbySharing header")
+	}
+	for i := 1; i < 11; i++ {
+		hdr[i] = 0 // corrupt bloom filter
+	}
+	if MatchesHeaderBloom(hdr) {
+		t.Fatalf("expected corrupted bloom filter not to match")
+	}
+}

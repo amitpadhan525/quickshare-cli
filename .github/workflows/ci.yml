@@ -40,7 +40,7 @@ jobs:
           desktop-file-validate packaging/quickshare-cli.desktop
           bash -n packaging/deb/build-deb.sh packaging/appimage/build-appimage.sh packaging/apt/build-apt-repo.sh packaging/aur/render.sh
           TMP_AUR="$(mktemp -d)"
-          bash packaging/aur/render.sh 0.1.11 deadbeef "$TMP_AUR"
+          bash packaging/aur/render.sh 0.2.0-beta.1 deadbeef "$TMP_AUR"
           rm -rf "$TMP_AUR"
           make deb
           dpkg-deb -I dist/quickshare-cli_*_amd64.deb

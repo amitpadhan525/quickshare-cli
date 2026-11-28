@@ -29,11 +29,14 @@ type IncomingOffer struct {
 
 // InboundCallbacks configures user consent and progress reporting for an incoming session.
 type InboundCallbacks struct {
-	OutputDir  string
-	OnConsent  func(ctx context.Context, offer IncomingOffer) (bool, error)
-	OnProgress func(progress TransferProgress)
-	OnText     func(title string, kind sharing.TextMetadata_Type, content string)
-	OnFileDone func(item FileItem)
+	OutputDir        string
+	LocalEndpointID  string
+	AllowWifiUpgrade bool
+	OnStatus         func(msg string)
+	OnConsent        func(ctx context.Context, offer IncomingOffer) (bool, error)
+	OnProgress       func(progress TransferProgress)
+	OnText           func(title string, kind sharing.TextMetadata_Type, content string)
+	OnFileDone       func(item FileItem)
 }
 
 type incomingFileState struct {
@@ -52,7 +55,15 @@ type readResult struct {
 // HandleInbound runs a complete Quick Share server/receiver session on conn.
 func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) error {
 	wc := newWireConn(conn)
-	defer wc.close()
+	upg := &upgradeState{
+		localID:     cb.LocalEndpointID,
+		allowWifiAP: cb.AllowWifiUpgrade,
+		onStatus:    cb.OnStatus,
+	}
+	defer func() {
+		wc.close()
+		upg.closeAll()
+	}()
 
 	go func() {
 		select {
@@ -145,6 +156,16 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 		}
 	}()
 
+	// If initial connection came over Bluetooth and we have a local Wi-Fi/LAN IP, offer WIFI_LAN upgrade.
+	if cb.AllowWifiUpgrade && conn.RemoteAddr() != nil && conn.RemoteAddr().Network() == "bluetooth" {
+		for _, m := range creq.GetMediums() {
+			if m == connections.ConnectionRequestFrame_WIFI_LAN {
+				upg.offerLocalWifiLanUpgrade(ctx, wc)
+				break
+			}
+		}
+	}
+
 	// 5. PairedKeyEncryption
 	pke, err := newPairedKeyEncryptionFrame(nil)
 	if err != nil {
@@ -168,6 +189,8 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 				if !frame.GetV1().GetKeepAlive().GetAck() {
 					_ = wc.sendKeepAlive(true)
 				}
+			case connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION:
+				upg.handleFrame(ctx, wc, frame)
 			case connections.V1Frame_DISCONNECTION:
 				return nil, errors.New("peer disconnected")
 			case connections.V1Frame_PAYLOAD_TRANSFER:
@@ -341,6 +364,8 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 					if !res.frame.GetV1().GetKeepAlive().GetAck() {
 						_ = wc.sendKeepAlive(true)
 					}
+				case connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION:
+					upg.handleFrame(ctx, wc, res.frame)
 				case connections.V1Frame_DISCONNECTION:
 					cancelConsent()
 					return errors.New("sender disconnected before consent")
@@ -409,6 +434,8 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 			if !frame.GetV1().GetKeepAlive().GetAck() {
 				_ = wc.sendKeepAlive(true)
 			}
+		case connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION:
+			upg.handleFrame(ctx, wc, frame)
 		case connections.V1Frame_DISCONNECTION:
 			if remainingFiles == 0 && !waitingForText {
 				if d := frame.GetV1().GetDisconnection(); d != nil && d.GetRequestSafeToDisconnect() && !d.GetAckSafeToDisconnect() {

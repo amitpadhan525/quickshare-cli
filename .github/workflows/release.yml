@@ -122,6 +122,7 @@ jobs:
           tag_name: ${{ steps.meta.outputs.tag }}
           target_commitish: ${{ github.sha }}
           name: "quickshare-cli ${{ steps.meta.outputs.tag }}"
+          prerelease: ${{ contains(steps.meta.outputs.version, '-') }}
           generate_release_notes: true
           files: |
             dist/quickshare-linux-amd64
