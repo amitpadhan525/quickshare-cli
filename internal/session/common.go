@@ -186,20 +186,26 @@ func (w *wireConn) sendKeepAlive(ack bool) error {
 	})
 }
 
-func (w *wireConn) sendDisconnection() {
+func (w *wireConn) sendDisconnectionFrame(requestSafe, ackSafe bool) error {
 	ver := connections.OfflineFrame_V1
 	ft := connections.V1Frame_DISCONNECTION
-	_ = w.writeOfflineFrame(&connections.OfflineFrame{
+	return w.writeOfflineFrame(&connections.OfflineFrame{
 		Version: &ver,
 		V1: &connections.V1Frame{
-			Type:          &ft,
-			Disconnection: &connections.DisconnectionFrame{},
+			Type: &ft,
+			Disconnection: &connections.DisconnectionFrame{
+				RequestSafeToDisconnect: &requestSafe,
+				AckSafeToDisconnect:     &ackSafe,
+			},
 		},
 	})
+}
+
+func (w *wireConn) sendDisconnection() {
+	_ = w.sendDisconnectionFrame(false, false)
 	if cw, ok := w.conn.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
 	}
-	time.Sleep(50 * time.Millisecond)
 }
 
 func (w *wireConn) startKeepAliveLoop() {

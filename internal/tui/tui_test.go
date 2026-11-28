@@ -116,6 +116,18 @@ func TestFileManagerNavigationSelectionAndClicks(t *testing.T) {
 	}
 }
 
+func TestDiscoverPlacesDynamic(t *testing.T) {
+	places := discoverPlaces()
+	if len(places) == 0 {
+		t.Fatalf("expected at least one dynamic place/drive")
+	}
+	for _, p := range places {
+		if !p.isDir || p.fullPath == "" {
+			t.Fatalf("unexpected place entry: %+v", p)
+		}
+	}
+}
+
 func TestDevicePickerInstantNumberAndClick(t *testing.T) {
 	m := &dpModel{
 		scanning: true,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -37,6 +38,7 @@ type buttonHit struct {
 
 type fmModel struct {
 	cwd          string
+	placesMode   bool
 	allEntries   []fmEntry
 	entries      []fmEntry
 	selected     map[string]bool
@@ -57,19 +59,9 @@ type fmModel struct {
 	done         bool
 }
 
-// PickFiles opens an interactive clickable terminal file manager in startDir.
+// PickFiles opens an interactive clickable terminal file manager starting in startDir.
 func PickFiles(ctx context.Context, startDir string) (FileManagerResult, error) {
-	if startDir == "" {
-		var err error
-		startDir, err = os.Getwd()
-		if err != nil {
-			startDir = "."
-		}
-	}
-	abs, err := filepath.Abs(startDir)
-	if err == nil {
-		startDir = abs
-	}
+	startDir = resolveStartDir(startDir)
 
 	m := &fmModel{
 		cwd:          startDir,
@@ -93,9 +85,31 @@ func PickFiles(ctx context.Context, startDir string) (FileManagerResult, error) 
 	return res.result, nil
 }
 
+func resolveStartDir(startDir string) string {
+	candidates := []string{startDir}
+	if wd, err := os.Getwd(); err == nil && wd != "" {
+		candidates = append(candidates, wd)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		candidates = append(candidates, home)
+	}
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(c); err == nil {
+			if st, sErr := os.Stat(abs); sErr == nil && st.IsDir() {
+				return abs
+			}
+		}
+	}
+	return string(filepath.Separator)
+}
+
 func (m *fmModel) Init() tea.Cmd { return nil }
 
 func (m *fmModel) loadDir() {
+	m.placesMode = false
 	dirEntries, err := os.ReadDir(m.cwd)
 	if err != nil {
 		m.statusMsg = fmt.Sprintf("Cannot open %s: %v", m.cwd, err)
@@ -139,14 +153,16 @@ func (m *fmModel) loadDir() {
 
 	list := make([]fmEntry, 0, 1+len(dirs)+len(files))
 	parent := filepath.Dir(m.cwd)
-	if parent != m.cwd {
-		list = append(list, fmEntry{
-			name:     "..",
-			fullPath: parent,
-			isDir:    true,
-			isParent: true,
-		})
+	parentLabel := ".. (Parent Directory)"
+	if parent == m.cwd {
+		parentLabel = ".. (Drives & Quick Locations)"
 	}
+	list = append(list, fmEntry{
+		name:     parentLabel,
+		fullPath: parent,
+		isDir:    true,
+		isParent: true,
+	})
 	list = append(list, dirs...)
 	list = append(list, files...)
 	m.allEntries = list
@@ -155,6 +171,72 @@ func (m *fmModel) loadDir() {
 	m.offset = 0
 	m.statusMsg = ""
 	m.statusIsErr = false
+}
+
+func (m *fmModel) loadPlaces() {
+	m.placesMode = true
+	m.filter = ""
+	m.allEntries = discoverPlaces()
+	m.applyFilter()
+	m.cursor = 0
+	m.offset = 0
+	m.statusMsg = ""
+	m.statusIsErr = false
+}
+
+func discoverPlaces() []fmEntry {
+	var places []fmEntry
+	seen := make(map[string]struct{})
+	addPlace := func(label, p string) {
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if _, ok := seen[clean]; ok {
+			return
+		}
+		st, err := os.Stat(clean)
+		if err != nil || !st.IsDir() {
+			return
+		}
+		seen[clean] = struct{}{}
+		places = append(places, fmEntry{
+			name:     label,
+			fullPath: clean,
+			isDir:    true,
+		})
+	}
+
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		addPlace("Home ("+home+")", home)
+		for _, sub := range []string{"quickshare", "Downloads", "Desktop", "Documents", "Pictures", "Videos", "Music"} {
+			addPlace(sub, filepath.Join(home, sub))
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		for c := 'A'; c <= 'Z'; c++ {
+			drv := fmt.Sprintf("%c:\\", c)
+			addPlace("Drive "+drv, drv)
+		}
+	} else {
+		addPlace("Root (/)", "/")
+		var mountParents []string
+		if user := os.Getenv("USER"); user != "" {
+			mountParents = append(mountParents, filepath.Join("/media", user), filepath.Join("/run/media", user))
+		}
+		mountParents = append(mountParents, "/media", "/mnt")
+		for _, mp := range mountParents {
+			if entries, err := os.ReadDir(mp); err == nil {
+				for _, e := range entries {
+					if e.IsDir() {
+						addPlace("Mount: "+e.Name(), filepath.Join(mp, e.Name()))
+					}
+				}
+			}
+		}
+	}
+	return places
 }
 
 func (m *fmModel) applyFilter() {
@@ -227,11 +309,23 @@ func (m *fmModel) triggerAction(action string) (tea.Model, tea.Cmd) {
 		m.done = true
 		return m, tea.Quit
 	case "up":
+		if m.placesMode {
+			m.loadDir()
+			return m, nil
+		}
 		parent := filepath.Dir(m.cwd)
 		if parent != m.cwd {
 			m.cwd = parent
 			m.filter = ""
 			m.loadDir()
+		} else {
+			m.loadPlaces()
+		}
+	case "places":
+		if m.placesMode {
+			m.loadDir()
+		} else {
+			m.loadPlaces()
 		}
 	case "hidden":
 		m.showHidden = !m.showHidden
@@ -349,6 +443,10 @@ func (m *fmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case tea.KeyEnter:
 			if m.cursor >= 0 && m.cursor < len(m.entries) {
 				ent := m.entries[m.cursor]
+				if ent.isParent && ent.fullPath == m.cwd {
+					m.loadPlaces()
+					return m, nil
+				}
 				if ent.isDir {
 					m.cwd = ent.fullPath
 					m.filter = ""
@@ -369,6 +467,8 @@ func (m *fmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.cursor++
 					m.ensureVisible()
 				}
+			case "g":
+				return m.triggerAction("places")
 			case "s":
 				return m.triggerAction("send")
 			case ".":
@@ -427,6 +527,10 @@ func (m *fmModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.lastClickRow = idx
 					m.lastClickAt = now
 
+					if ent.isParent && ent.fullPath == m.cwd {
+						m.loadPlaces()
+						return m, nil
+					}
 					if ent.isDir {
 						m.cwd = ent.fullPath
 						m.filter = ""
@@ -461,8 +565,12 @@ func (m *fmModel) View() string {
 	// Row 0
 	lines = append(lines, ansi.Truncate(titleStyle.Render("Quick Share — Terminal File Manager"), maxW, ""))
 	// Row 1
+	locLabel := "Folder: " + m.cwd
+	if m.placesMode {
+		locLabel = "Drives & Quick Locations (select to open)"
+	}
 	lines = append(lines, ansi.Truncate(fmt.Sprintf("%s  %s",
-		subStyle.Render("Folder: "+m.cwd),
+		subStyle.Render(locLabel),
 		okStyle.Render(fmt.Sprintf("[Selected: %d]", selCount)),
 	), maxW, "..."))
 	// Row 2: clickable toolbar with exact X hit ranges
@@ -492,9 +600,12 @@ func (m *fmModel) View() string {
 
 		var label string
 		if ent.isParent {
-			label = ".. (Parent Directory)"
+			label = ent.name
 		} else if ent.isDir {
 			label = fmt.Sprintf("[DIR] %s/", ent.name)
+			if m.placesMode {
+				label = fmt.Sprintf("[LOC] %s", ent.name)
+			}
 		} else {
 			nameW := maxInt(18, minInt(42, maxW-22))
 			label = fmt.Sprintf("%-*s %10s", nameW, truncateLabel(ent.name, nameW), formatSize(ent.size))
@@ -543,6 +654,7 @@ func (m *fmModel) renderToolbar(selCount int) (string, []buttonHit) {
 	specs := []spec{
 		{label: fmt.Sprintf("Send(%d)", selCount), action: "send", primary: true},
 		{label: "..Up", action: "up"},
+		{label: "g:Drives", action: "places"},
 		{label: "Dot", action: "hidden"},
 		{label: "/Find", action: "filter"},
 		{label: "t:Text", action: "text"},

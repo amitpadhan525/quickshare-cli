@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/connections"
 	"github.com/amitpadhan525/quickshare-cli/internal/pb/sharing"
@@ -307,53 +308,92 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 		return fmt.Errorf("transfer declined: %v", consentFrame.GetV1().GetConnectionResponse().GetStatus())
 	}
 
-	// Drain any incoming keep-alives / cancel frames concurrently while streaming files.
-	cancelErrCh := make(chan error, 1)
+	// Read incoming frames on a single goroutine so keep-alives, cancel, and safe disconnection are handled cleanly.
+	framesCh := make(chan readResult, 16)
 	go func() {
 		for {
 			f, err := wc.readOfflineFrame()
+			framesCh <- readResult{frame: f, err: err}
 			if err != nil {
 				return
 			}
-			switch f.GetV1().GetType() {
-			case connections.V1Frame_KEEP_ALIVE:
-				if !f.GetV1().GetKeepAlive().GetAck() {
-					_ = wc.sendKeepAlive(true)
+		}
+	}()
+
+	checkCancel := func() error {
+		for {
+			select {
+			case res := <-framesCh:
+				if res.err != nil {
+					return fmt.Errorf("connection closed during transfer: %w", res.err)
 				}
-			case connections.V1Frame_DISCONNECTION:
-				cancelErrCh <- errors.New("recipient disconnected during transfer")
-				return
-			case connections.V1Frame_PAYLOAD_TRANSFER:
-				pt := f.GetV1().GetPayloadTransfer()
-				if pt != nil && pt.GetPayloadHeader().GetType() == connections.PayloadTransferFrame_PayloadHeader_BYTES {
-					if done, data, err := appendBytesChunk(bytesBufs, pt); err == nil && done {
-						var sf sharing.Frame
-						if proto.Unmarshal(data, &sf) == nil && sf.GetV1().GetType() == sharing.V1Frame_CANCEL {
-							cancelErrCh <- errors.New("transfer canceled by recipient")
-							return
+				switch res.frame.GetV1().GetType() {
+				case connections.V1Frame_KEEP_ALIVE:
+					if !res.frame.GetV1().GetKeepAlive().GetAck() {
+						_ = wc.sendKeepAlive(true)
+					}
+				case connections.V1Frame_DISCONNECTION:
+					return errors.New("recipient disconnected during transfer")
+				case connections.V1Frame_PAYLOAD_TRANSFER:
+					pt := res.frame.GetV1().GetPayloadTransfer()
+					if pt != nil && pt.GetPayloadHeader().GetType() == connections.PayloadTransferFrame_PayloadHeader_BYTES {
+						if done, data, err := appendBytesChunk(bytesBufs, pt); err == nil && done {
+							var sf sharing.Frame
+							if proto.Unmarshal(data, &sf) == nil && sf.GetV1().GetType() == sharing.V1Frame_CANCEL {
+								return errors.New("transfer canceled by recipient")
+							}
 						}
 					}
 				}
+			default:
+				return nil
 			}
 		}
-	}()
+	}
+
+	waitForReceiverDisconnect := func() {
+		timer := time.NewTimer(15 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				_ = wc.sendDisconnectionFrame(false, false)
+				return
+			case res := <-framesCh:
+				if res.err != nil {
+					return
+				}
+				switch res.frame.GetV1().GetType() {
+				case connections.V1Frame_KEEP_ALIVE:
+					if !res.frame.GetV1().GetKeepAlive().GetAck() {
+						_ = wc.sendKeepAlive(true)
+					}
+				case connections.V1Frame_DISCONNECTION:
+					if d := res.frame.GetV1().GetDisconnection(); d != nil && d.GetRequestSafeToDisconnect() && !d.GetAckSafeToDisconnect() {
+						_ = wc.sendDisconnectionFrame(true, true)
+					}
+					return
+				}
+			}
+		}
+	}
 
 	// 8. Stream payload(s)
 	if isText {
 		if err := wc.sendBytesPayload(textPayloadID, []byte(req.Text)); err != nil {
 			return fmt.Errorf("send text payload: %w", err)
 		}
-		wc.sendDisconnection()
+		waitForReceiverDisconnect()
 		return nil
 	}
 
 	var sentTotal int64
 	buf := make([]byte, fileChunkSize)
 	for _, f := range outFiles {
-		select {
-		case err := <-cancelErrCh:
+		if err := checkCancel(); err != nil {
 			return err
-		default:
 		}
 
 		fh, err := os.Open(f.path)
@@ -365,11 +405,9 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 
 		var offset int64
 		for {
-			select {
-			case err := <-cancelErrCh:
+			if err := checkCancel(); err != nil {
 				_ = fh.Close()
 				return err
-			default:
 			}
 			n, readErr := fh.Read(buf)
 			if n > 0 {
@@ -423,6 +461,7 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 		}
 	}
 
-	wc.sendDisconnection()
+	// Wait for receiver (Android/Win11) to finalize payloads and disconnect cleanly (matches DelayComplete).
+	waitForReceiverDisconnect()
 	return nil
 }

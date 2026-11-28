@@ -292,21 +292,46 @@ func dialPeer(ctx context.Context, p discovery.Peer) (net.Conn, error) {
 
 func collectFiles(inputs []string) ([]string, error) {
 	var out []string
+	seen := make(map[string]struct{})
+	addUnique := func(path string) {
+		abs, err := filepath.Abs(path)
+		key := path
+		if err == nil {
+			key = abs
+		}
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, path)
+	}
+
 	for _, p := range inputs {
 		st, err := os.Stat(p)
 		if err != nil {
 			return nil, fmt.Errorf("stat %s: %w", p, err)
 		}
 		if !st.IsDir() {
-			out = append(out, p)
+			if st.Mode().IsRegular() {
+				addUnique(p)
+			}
 			continue
 		}
 		err = filepath.WalkDir(p, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				return walkErr
 			}
-			if !d.IsDir() && d.Type().IsRegular() {
-				out = append(out, path)
+			if d.IsDir() {
+				return nil
+			}
+			if d.Type().IsRegular() {
+				addUnique(path)
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				if targetSt, sErr := os.Stat(path); sErr == nil && targetSt.Mode().IsRegular() {
+					addUnique(path)
+				}
 			}
 			return nil
 		})

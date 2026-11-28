@@ -391,6 +391,9 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 			}
 		case connections.V1Frame_DISCONNECTION:
 			if remainingFiles == 0 && !waitingForText {
+				if d := frame.GetV1().GetDisconnection(); d != nil && d.GetRequestSafeToDisconnect() && !d.GetAckSafeToDisconnect() {
+					_ = wc.sendDisconnectionFrame(true, true)
+				}
 				return nil
 			}
 			return errors.New("sender disconnected before transfer finished")
@@ -495,7 +498,35 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 		}
 	}
 
-	wc.sendDisconnection()
+	// Initiate safe-to-disconnect handshake so Android/Windows senders receive clean completion before socket close.
+	if err := wc.sendDisconnectionFrame(true, false); err == nil {
+		waitTimer := time.NewTimer(3 * time.Second)
+		defer waitTimer.Stop()
+	waitAck:
+		for {
+			select {
+			case <-ctx.Done():
+				break waitAck
+			case <-waitTimer.C:
+				break waitAck
+			case res := <-framesCh:
+				if res.err != nil {
+					break waitAck
+				}
+				switch res.frame.GetV1().GetType() {
+				case connections.V1Frame_KEEP_ALIVE:
+					if !res.frame.GetV1().GetKeepAlive().GetAck() {
+						_ = wc.sendKeepAlive(true)
+					}
+				case connections.V1Frame_DISCONNECTION:
+					if d := res.frame.GetV1().GetDisconnection(); d != nil && d.GetRequestSafeToDisconnect() && !d.GetAckSafeToDisconnect() {
+						_ = wc.sendDisconnectionFrame(true, true)
+					}
+					break waitAck
+				}
+			}
+		}
+	}
 	return nil
 }
 
