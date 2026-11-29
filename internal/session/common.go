@@ -603,11 +603,14 @@ func (w *wireConn) close() {
 }
 
 func newConnectionResponseAcceptFrame() *connections.OfflineFrame {
+	return newConnectionResponseAcceptWithOS(localOSType())
+}
+
+func newConnectionResponseAcceptWithOS(osType connections.OsInfo_OsType) *connections.OfflineFrame {
 	ver := connections.OfflineFrame_V1
 	ft := connections.V1Frame_CONNECTION_RESPONSE
 	resp := connections.ConnectionResponseFrame_ACCEPT
 	status := int32(0)
-	osType := localOSType()
 	return &connections.OfflineFrame{
 		Version: &ver,
 		V1: &connections.V1Frame{

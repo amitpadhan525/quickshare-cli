@@ -165,23 +165,8 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 		}
 	}
 
-	var upgMu sync.Mutex
-	upgWaiters := make(map[string]chan net.Conn)
-	acceptUpgradeConn := func(remoteID string) (<-chan net.Conn, func()) {
-		ch := make(chan net.Conn, 1)
-		upgMu.Lock()
-		upgWaiters[remoteID] = ch
-		upgMu.Unlock()
-		var once sync.Once
-		return ch, func() {
-			once.Do(func() {
-				upgMu.Lock()
-				delete(upgWaiters, remoteID)
-				upgMu.Unlock()
-				close(ch)
-			})
-		}
-	}
+	upgReg := newUpgradeRegistry()
+	acceptUpgradeConn := upgReg.acceptUpgradeConn
 
 	go func() {
 		for {
@@ -197,36 +182,7 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 					_ = c.Close()
 					return
 				}
-				var frame connections.OfflineFrame
-				if proto.Unmarshal(rawFrame, &frame) == nil &&
-					frame.GetV1().GetType() == connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION &&
-					frame.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() == connections.BandwidthUpgradeNegotiationFrame_CLIENT_INTRODUCTION {
-					intro := frame.GetV1().GetBandwidthUpgradeNegotiation().GetClientIntroduction()
-					remoteID := intro.GetEndpointId()
-					upgMu.Lock()
-					ch := upgWaiters[remoteID]
-					upgMu.Unlock()
-					if ch == nil {
-						_ = c.Close()
-						return
-					}
-					ackBytes, mErr := session.NewClientIntroductionAckBytes()
-					if mErr != nil || protocol.WriteFrame(c, ackBytes) != nil {
-						_ = c.Close()
-						return
-					}
-					upgMu.Lock()
-					if cur := upgWaiters[remoteID]; cur == ch {
-						select {
-						case ch <- c:
-							c = nil
-						default:
-						}
-					}
-					upgMu.Unlock()
-					if c != nil {
-						_ = c.Close()
-					}
+				if upgReg.routeClientIntroduction(c, rawFrame) {
 					return
 				}
 				wrapped := session.NewPrefixedFrameConn(c, rawFrame)
@@ -355,4 +311,116 @@ func isUFWActive() bool {
 		return true
 	}
 	return false
+}
+
+type upgradeRegistry struct {
+	mu      sync.Mutex
+	waiters map[string]chan net.Conn
+}
+
+func newUpgradeRegistry() *upgradeRegistry {
+	return &upgradeRegistry{waiters: make(map[string]chan net.Conn)}
+}
+
+func (r *upgradeRegistry) acceptUpgradeConn(remoteID string) (<-chan net.Conn, func()) {
+	ch := make(chan net.Conn, 1)
+	r.mu.Lock()
+	r.waiters[remoteID] = ch
+	r.mu.Unlock()
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			r.mu.Lock()
+			if cur := r.waiters[remoteID]; cur == ch {
+				delete(r.waiters, remoteID)
+			}
+			r.mu.Unlock()
+			close(ch)
+		})
+	}
+}
+
+func (r *upgradeRegistry) routeClientIntroduction(c net.Conn, rawFrame []byte) bool {
+	var frame connections.OfflineFrame
+	if proto.Unmarshal(rawFrame, &frame) != nil ||
+		frame.GetV1().GetType() != connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION ||
+		frame.GetV1().GetBandwidthUpgradeNegotiation().GetEventType() != connections.BandwidthUpgradeNegotiationFrame_CLIENT_INTRODUCTION {
+		return false
+	}
+	remoteID := frame.GetV1().GetBandwidthUpgradeNegotiation().GetClientIntroduction().GetEndpointId()
+
+	r.mu.Lock()
+	ch := r.waiters[remoteID]
+	matchKey := remoteID
+	if ch == nil && len(r.waiters) == 1 {
+		for k, v := range r.waiters {
+			ch = v
+			matchKey = k
+			break
+		}
+	}
+	r.mu.Unlock()
+	if ch == nil {
+		_ = c.Close()
+		return true
+	}
+	ackBytes, mErr := session.NewClientIntroductionAckBytes()
+	if mErr != nil || protocol.WriteFrame(c, ackBytes) != nil {
+		_ = c.Close()
+		return true
+	}
+	r.mu.Lock()
+	if cur := r.waiters[matchKey]; cur == ch {
+		select {
+		case ch <- c:
+			c = nil
+		default:
+		}
+	}
+	r.mu.Unlock()
+	if c != nil {
+		_ = c.Close()
+	}
+	return true
+}
+
+// startUpgradeListener binds preferredPort (or ephemeral :0) and routes incoming
+// Nearby CLIENT_INTRODUCTION TCP connections for outbound BWU role switches.
+func startUpgradeListener(preferredPort int) (int, func(string) (<-chan net.Conn, func()), func()) {
+	var ln net.Listener
+	var err error
+	if preferredPort > 0 {
+		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", preferredPort))
+	}
+	if ln == nil || err != nil {
+		ln, err = net.Listen("tcp", ":0")
+	}
+	if err != nil {
+		return 0, nil, func() {}
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	reg := newUpgradeRegistry()
+
+	go func() {
+		for {
+			c, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+				rawFrame, rErr := protocol.ReadFrame(conn)
+				_ = conn.SetReadDeadline(time.Time{})
+				if rErr != nil {
+					_ = conn.Close()
+					return
+				}
+				if !reg.routeClientIntroduction(conn, rawFrame) {
+					_ = conn.Close()
+				}
+			}(c)
+		}
+	}()
+
+	return port, reg.acceptUpgradeConn, func() { _ = ln.Close() }
 }

@@ -221,20 +221,12 @@ func StartReceiverAdvertWithOptions(ctx context.Context, endpointID string, info
 		}
 	}
 
-	hdrType := "broadcast"
-	if appRegistered {
-		hdrType = "peripheral"
-	}
-	// Keep extended=false on the connectable peripheral header so Android reads Slot-0 directly.
-	hdrSD := ReceiverHeaderWithPSM(fullSD, false, opts.PSM)
-
 	registerSet := func() ([]dbus.ObjectPath, error) {
 		var paths []dbus.ObjectPath
 		registerOne := func(suffix, advType string, sd []byte, fast bool) error {
 			advPath := dbus.ObjectPath(fmt.Sprintf("/com/quickshare/rx/%d/%s/%d", id, suffix, advSeq.Add(1)))
 			adv := &leAdvertisement{
-				advType:      advType,
-				serviceUUIDs: []string{QuickShareUUID},
+				advType: advType,
 				serviceData: map[string]dbus.Variant{
 					QuickShareUUID: dbus.MakeVariant(sd),
 				},
@@ -256,13 +248,24 @@ func StartReceiverAdvertWithOptions(ctx context.Context, endpointID string, info
 			return nil
 		}
 
-		if maxLen == 0 || int(maxLen) >= len(fullSD)+10 {
-			if err := registerOne("ext", "broadcast", fullSD, true); err != nil {
-				_ = registerOne("ext", "broadcast", fullSD, false)
+		// Both full ("ext") and legacy header ("hdr") must be connectable peripherals
+		// matching open-quickshare/blea.rs; a non-connectable broadcast full advert causes
+		// phones to pick it and fail connecting GATT/Weave back to that address.
+		advType := "broadcast"
+		if appRegistered {
+			advType = "peripheral"
+		}
+		extRegistered := false
+		if maxLen == 0 || int(maxLen) >= len(fullSD)+5 {
+			if err := registerOne("ext", advType, fullSD, true); err == nil {
+				extRegistered = true
+			} else if err := registerOne("ext", advType, fullSD, false); err == nil {
+				extRegistered = true
 			}
 		}
-		if err := registerOne("hdr", hdrType, hdrSD, true); err != nil {
-			if err2 := registerOne("hdr", hdrType, hdrSD, false); err2 != nil && len(paths) == 0 {
+		hdrSD := ReceiverHeaderWithPSM(fullSD, extRegistered, opts.PSM)
+		if err := registerOne("hdr", advType, hdrSD, true); err != nil {
+			if err2 := registerOne("hdr", advType, hdrSD, false); err2 != nil && len(paths) == 0 {
 				return nil, fmt.Errorf("register 0xFEF3 BLE receiver advertisement: %w", err2)
 			}
 		}
@@ -497,13 +500,17 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 			return
 		}
 		sigKey := fmt.Sprintf("%x", raw)
+		emitKey := sigKey + "|cached"
+		if live {
+			emitKey = sigKey + "|live"
+		}
 		mu.Lock()
 		prev := emittedHash[devPath]
-		if prev == sigKey {
+		if prev == emitKey || (!live && prev == sigKey+"|live") {
 			mu.Unlock()
 			return
 		}
-		emittedHash[devPath] = sigKey
+		emittedHash[devPath] = emitKey
 		mu.Unlock()
 
 		bleMAC, hasBLEMAC := parseMACString(addrStr)
@@ -818,16 +825,18 @@ func exportAdvertisement(conn *dbus.Conn, path dbus.ObjectPath, adv *leAdvertise
 		return err
 	}
 	advProps := map[string]*prop.Prop{
-		"Type":         {Value: adv.advType, Writable: false, Emit: prop.EmitTrue},
-		"ServiceUUIDs": {Value: adv.serviceUUIDs, Writable: false, Emit: prop.EmitTrue},
-		"ServiceData":  {Value: adv.serviceData, Writable: false, Emit: prop.EmitTrue},
+		"Type":        {Value: adv.advType, Writable: false, Emit: prop.EmitTrue},
+		"ServiceData": {Value: adv.serviceData, Writable: false, Emit: prop.EmitTrue},
+	}
+	if len(adv.serviceUUIDs) > 0 {
+		advProps["ServiceUUIDs"] = &prop.Prop{Value: adv.serviceUUIDs, Writable: false, Emit: prop.EmitTrue}
 	}
 	if adv.discoverable {
 		advProps["Discoverable"] = &prop.Prop{Value: true, Writable: false, Emit: prop.EmitTrue}
 	}
 	if adv.useIntervals {
-		advProps["MinInterval"] = &prop.Prop{Value: adv.minMs, Writable: false, Emit: prop.EmitTrue}
-		advProps["MaxInterval"] = &prop.Prop{Value: adv.maxMs, Writable: false, Emit: prop.EmitTrue}
+		advProps["MinInterval"] = &prop.Prop{Value: uint32(adv.minMs), Writable: false, Emit: prop.EmitTrue}
+		advProps["MaxInterval"] = &prop.Prop{Value: uint32(adv.maxMs), Writable: false, Emit: prop.EmitTrue}
 	}
 	propsSpec := map[string]map[string]*prop.Prop{
 		bluezAdvIface: advProps,

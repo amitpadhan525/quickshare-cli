@@ -44,7 +44,7 @@ func DialBLEL2CAP(ctx context.Context, addr [6]byte, addrType string, psm uint16
 	}
 
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < 5; attempt++ {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -55,14 +55,13 @@ func DialBLEL2CAP(ctx context.Context, addr [6]byte, addrType string, psm uint16
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
-		useBare := attempt == 2
+		useBare := attempt == 4
 		conn, err := dialBLEL2CAPOnce(ctx, addr, addrType, psm, useBare)
 		if err == nil {
 			return conn, nil
 		}
 		lastErr = err
 		if !isTransientBTConnectErr(err) && !errors.Is(err, unix.ENOTCONN) {
-			// Still allow bare fallback if u32 handshake was rejected by a C++ peer.
 			if attempt == 0 {
 				continue
 			}
@@ -70,6 +69,32 @@ func DialBLEL2CAP(ctx context.Context, addr [6]byte, addrType string, psm uint16
 		}
 	}
 	return nil, lastErr
+}
+
+func localAdapterMAC() [6]byte {
+	conn, err := dbus.SystemBus()
+	if err != nil {
+		return [6]byte{}
+	}
+	var objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	if err := conn.Object(bluezService, "/").Call("org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).Store(&objs); err != nil {
+		return [6]byte{}
+	}
+	for _, ifaces := range objs {
+		props, ok := ifaces["org.bluez.Adapter1"]
+		if !ok {
+			continue
+		}
+		powered, _ := props["Powered"].Value().(bool)
+		if !powered {
+			continue
+		}
+		addrStr, _ := props["Address"].Value().(string)
+		if mac, err := ParseMAC(addrStr); err == nil && mac != ([6]byte{}) {
+			return mac
+		}
+	}
+	return [6]byte{}
 }
 
 func disconnectBluezLEDevice(addr [6]byte) {
@@ -100,7 +125,11 @@ func dialBLEL2CAPOnce(ctx context.Context, addr [6]byte, addrType string, psm ui
 		return nil, fmt.Errorf("create BLE L2CAP socket: %w", err)
 	}
 	setBTSecurityLow(fd)
-	_ = unix.Bind(fd, &unix.SockaddrL2{PSM: 0, AddrType: unix.BDADDR_LE_PUBLIC})
+	_ = unix.Bind(fd, &unix.SockaddrL2{
+		PSM:      0,
+		Addr:     reverseMAC(localAdapterMAC()),
+		AddrType: unix.BDADDR_LE_PUBLIC,
+	})
 
 	dialCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()

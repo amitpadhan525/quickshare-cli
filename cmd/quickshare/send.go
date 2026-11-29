@@ -72,6 +72,7 @@ func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 			files:      files,
 			useQR:      *useQR,
 			timeout:    effTimeout,
+			port:       appCfg.Port,
 			beta:       *beta,
 		})
 	}
@@ -88,6 +89,7 @@ func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 		textIsURL:  isURL,
 		useQR:      *useQR,
 		timeout:    effTimeout,
+		port:       appCfg.Port,
 		beta:       *beta,
 	})
 }
@@ -101,6 +103,7 @@ type sendConfig struct {
 	textIsURL  bool
 	useQR      bool
 	timeout    time.Duration
+	port       int
 	beta       bool
 }
 
@@ -162,22 +165,38 @@ func sendToPeer(ctx context.Context, endpointID string, cfg sendConfig, peer dis
 		peer = resolveOfflinePeer(ctx, endpointID, peer, cfg.beta)
 	}
 
-	conn, err := dialPeerWithWakeup(ctx, peer, cfg.beta)
+	conn, err := dialPeerWithWakeup(ctx, endpointID, peer, cfg.beta)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
 
+	var upgPort int
+	var acceptUpgFn func(string) (<-chan net.Conn, func())
+	if cfg.beta && conn.RemoteAddr() != nil && conn.RemoteAddr().Network() == "bluetooth" {
+		var stopUpg func()
+		upgPort, acceptUpgFn, stopUpg = startUpgradeListener(cfg.port)
+		if stopUpg != nil {
+			defer stopUpg()
+		}
+		if upgPort > 0 && isUFWActive() {
+			fmt.Printf("  [BETA] Warning: ufw is active! If peer fails to join hotspot, run: sudo ufw allow %d/tcp\n", upgPort)
+		}
+	}
+
 	var progressPrinted bool
 	err = session.SendOutbound(ctx, conn, session.OutboundRequest{
-		LocalEndpointID:  endpointID,
-		LocalName:        cfg.localName,
-		LocalDeviceType:  devType,
-		Files:            cfg.files,
-		Text:             cfg.text,
-		TextIsURL:        cfg.textIsURL,
-		QRPairing:        qrPairing,
-		AllowWifiUpgrade: cfg.beta,
+		LocalEndpointID:   endpointID,
+		LocalName:         cfg.localName,
+		LocalDeviceType:   devType,
+		RemoteEndpointID:  peer.EndpointID,
+		Files:             cfg.files,
+		Text:              cfg.text,
+		TextIsURL:         cfg.textIsURL,
+		QRPairing:         qrPairing,
+		AllowWifiUpgrade:  cfg.beta,
+		UpgradeListenPort: upgPort,
+		AcceptUpgradeConn: acceptUpgFn,
 		OnStatus: func(msg string) {
 			if progressPrinted {
 				fmt.Println()
@@ -331,7 +350,7 @@ func peerMatches(p discovery.Peer, target string) bool {
 	return p.Name != "" && strings.Contains(strings.ToLower(p.Name), t)
 }
 
-func dialPeerWithWakeup(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error) {
+func dialPeerWithWakeup(ctx context.Context, selfID string, p discovery.Peer, beta bool) (net.Conn, error) {
 	if beta && len(p.Addrs()) == 0 {
 		fastCtx, stopFast := context.WithCancel(ctx)
 		defer stopFast()
@@ -341,13 +360,14 @@ func dialPeerWithWakeup(ctx context.Context, p discovery.Peer, beta bool) (net.C
 		if err == nil || ctx.Err() != nil {
 			return conn, err
 		}
-		// Give a freshly-woken Android receiver ~900ms to open its NearbySharing socket before one retry.
+		// Refresh BLE address/PSM in case the phone rotated its RPA or just woke up.
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(900 * time.Millisecond):
+		case <-time.After(600 * time.Millisecond):
 		}
-		return dialPeer(ctx, p, beta)
+		refreshed := resolveOfflinePeer(ctx, selfID, p, beta)
+		return dialPeer(ctx, refreshed, beta)
 	}
 	return dialPeer(ctx, p, beta)
 }
@@ -410,14 +430,9 @@ func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error
 	}
 	if hasL2CAP && hasRFCOMM {
 		if !p.BTAddrExplicit {
+			// Skip Classic RFCOMM when BT MAC was not explicitly advertised to avoid OS pairing popups.
 			fmt.Printf("  [BETA] Connecting via BLE L2CAP (%s PSM %d)...\n", bt.FormatMAC(p.BLEAddr), p.BLEPSM)
 			if conn, err := bt.DialBLEL2CAP(ctx, p.BLEAddr, p.BLEAddrType, p.BLEPSM); err == nil {
-				return conn, nil
-			} else {
-				lastErr = err
-			}
-			fmt.Printf("  [BETA] Fallback to Bluetooth RFCOMM (%s)...\n", bt.FormatMAC(p.BTAddr))
-			if conn, err := bt.DialRFCOMMOnce(ctx, p.BTAddr, bt.NearbySharingUUIDBytes()); err == nil {
 				return conn, nil
 			} else {
 				lastErr = err

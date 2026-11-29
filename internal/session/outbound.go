@@ -24,6 +24,7 @@ type OutboundRequest struct {
 	LocalEndpointID   string
 	LocalName         string
 	LocalDeviceType   protocol.DeviceType
+	RemoteEndpointID  string
 	Files             []string
 	Text              string
 	TextIsURL         bool
@@ -53,6 +54,7 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	isText := req.Text != ""
 	upg := &upgradeState{
 		localID:         req.LocalEndpointID,
+		peerID:          req.RemoteEndpointID,
 		allowWifiAP:     req.AllowWifiUpgrade,
 		upgradePort:     req.UpgradeListenPort,
 		acceptUpgradeFn: req.AcceptUpgradeConn,
@@ -140,15 +142,31 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	if ip4 := localIPv4(conn); len(ip4) == 4 {
 		medMeta.IpAddress = ip4
 	}
-	mediums := []connections.ConnectionRequestFrame_Medium{
-		connections.ConnectionRequestFrame_WIFI_LAN,
-	}
-	if req.AllowWifiUpgrade {
-		mediums = append(mediums,
-			connections.ConnectionRequestFrame_WIFI_HOTSPOT,
-			connections.ConnectionRequestFrame_WIFI_DIRECT,
-			connections.ConnectionRequestFrame_BLUETOOTH,
-		)
+	var mediums []connections.ConnectionRequestFrame_Medium
+	if wc.isLowBandwidth() {
+		if req.AllowWifiUpgrade {
+			mediums = []connections.ConnectionRequestFrame_Medium{
+				connections.ConnectionRequestFrame_WIFI_LAN,
+				connections.ConnectionRequestFrame_WIFI_DIRECT,
+				connections.ConnectionRequestFrame_WIFI_HOTSPOT,
+				connections.ConnectionRequestFrame_BLE_L2CAP,
+			}
+		} else {
+			mediums = []connections.ConnectionRequestFrame_Medium{
+				connections.ConnectionRequestFrame_BLE_L2CAP,
+			}
+		}
+	} else {
+		mediums = []connections.ConnectionRequestFrame_Medium{
+			connections.ConnectionRequestFrame_WIFI_LAN,
+		}
+		if req.AllowWifiUpgrade {
+			mediums = append(mediums,
+				connections.ConnectionRequestFrame_WIFI_HOTSPOT,
+				connections.ConnectionRequestFrame_WIFI_DIRECT,
+				connections.ConnectionRequestFrame_BLUETOOTH,
+			)
+		}
 	}
 	connReq := &connections.OfflineFrame{
 		Version: &ver,
@@ -197,7 +215,11 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	}
 
 	// 3. Plaintext ConnectionResponse exchange
-	if err := wc.writeOfflineFrame(newConnectionResponseAcceptFrame()); err != nil {
+	connResp := newConnectionResponseAcceptFrame()
+	if req.AllowWifiUpgrade && wc.isLowBandwidth() {
+		connResp = newConnectionResponseAcceptWithOS(connections.OsInfo_WINDOWS)
+	}
+	if err := wc.writeOfflineFrame(connResp); err != nil {
 		return fmt.Errorf("send ConnectionResponse: %w", err)
 	}
 	peerResp, err := readConnectionResponse(wc)
@@ -340,6 +362,9 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	if err := wc.sendSharingFrame(introFrame); err != nil {
 		return fmt.Errorf("send Introduction: %w", err)
 	}
+	if err := wc.sendSharingFrame(newSharingResponseFrame(sharing.ConnectionResponseFrame_ACCEPT)); err != nil {
+		return fmt.Errorf("send sender ACCEPT response: %w", err)
+	}
 
 	// 7. Wait for recipient consent
 	consentFrame, err := readSharingFrame()
@@ -463,8 +488,9 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 	// On Bluetooth/BLE, give Android a brief window to offer or finish a Wi-Fi upgrade
 	// before streaming multi-KB chunks so large files transfer at full Wi-Fi speed.
 	if req.AllowWifiUpgrade && wc.isLowBandwidth() {
-		bwuTimer := time.NewTimer(4500 * time.Millisecond)
-		extended := false
+		bwuTimer := time.NewTimer(6 * time.Second)
+		retryExtended := false
+		activeExtended := false
 		tick := time.NewTicker(100 * time.Millisecond)
 	waitBWU:
 		for wc.isLowBandwidth() {
@@ -477,10 +503,35 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 				if !wc.isLowBandwidth() {
 					break waitBWU
 				}
+				if !retryExtended && upg.hasDeclinedOnce() {
+					retryExtended = true
+					if !bwuTimer.Stop() {
+						select {
+						case <-bwuTimer.C:
+						default:
+						}
+					}
+					bwuTimer.Reset(15 * time.Second)
+				}
+				if !activeExtended && (upg.isHostingHotspot() || upg.isInFlight()) {
+					activeExtended = true
+					if !bwuTimer.Stop() {
+						select {
+						case <-bwuTimer.C:
+						default:
+						}
+					}
+					bwuTimer.Reset(45 * time.Second)
+				}
 			case <-bwuTimer.C:
-				if !extended && upg.isInFlight() {
-					extended = true
-					bwuTimer.Reset(10 * time.Second)
+				if !activeExtended && (upg.isHostingHotspot() || upg.isInFlight()) {
+					activeExtended = true
+					bwuTimer.Reset(45 * time.Second)
+					continue
+				}
+				if !retryExtended && upg.hasDeclinedOnce() {
+					retryExtended = true
+					bwuTimer.Reset(15 * time.Second)
 					continue
 				}
 				break waitBWU

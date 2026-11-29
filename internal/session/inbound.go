@@ -60,6 +60,7 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 	upg := &upgradeState{
 		localID:         cb.LocalEndpointID,
 		allowWifiAP:     cb.AllowWifiUpgrade,
+		consentGate:     cb.OnConsent != nil,
 		upgradePort:     cb.UpgradeListenPort,
 		acceptUpgradeFn: cb.AcceptUpgradeConn,
 		onStatus:        cb.OnStatus,
@@ -137,7 +138,12 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 	if _, err := readConnectionResponse(wc); err != nil {
 		return fmt.Errorf("read ConnectionResponse: %w", err)
 	}
-	if err := wc.writeOfflineFrame(newConnectionResponseAcceptFrame()); err != nil {
+	connResp := newConnectionResponseAcceptFrame()
+	if cb.AllowWifiUpgrade && wc.isLowBandwidth() {
+		// Present WINDOWS on off-LAN BLE links so Android GmsCore enables dynamic role switch rules.
+		connResp = newConnectionResponseAcceptWithOS(connections.OsInfo_WINDOWS)
+	}
+	if err := wc.writeOfflineFrame(connResp); err != nil {
 		return fmt.Errorf("write ConnectionResponse: %w", err)
 	}
 
@@ -390,6 +396,7 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 		wc.sendDisconnection()
 		return errors.New("transfer rejected by user")
 	}
+	upg.onConsentAccepted(ctx, wc)
 
 	cleanupPartial := func() {
 		for _, st := range filesByPayload {

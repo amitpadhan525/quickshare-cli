@@ -564,6 +564,26 @@ func TestHotspotUpgradeTargetsAndFrames(t *testing.T) {
 	if sameSubnet24(net.ParseIP("10.119.208.31"), net.ParseIP("192.168.43.10")) {
 		t.Fatalf("expected different /24 subnets to return false")
 	}
+
+	// 5. WifiDirect upgrade path frame and OS_WINDOWS response frame.
+	wdFrame := newWifiDirectUpgradePathFrame("DIRECT-AB-quickshare", "pass12345678", "10.42.0.1", 45333, 2437)
+	wdUpi := wdFrame.GetV1().GetBandwidthUpgradeNegotiation().GetUpgradePathInfo()
+	if wdUpi.GetMedium() != connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WIFI_DIRECT ||
+		wdUpi.GetWifiDirectCredentials().GetSsid() != "DIRECT-AB-quickshare" ||
+		wdUpi.GetWifiDirectCredentials().GetPort() != 45333 {
+		t.Fatalf("unexpected WIFI_DIRECT upgrade frame: %+v", wdUpi)
+	}
+	winResp := newConnectionResponseAcceptWithOS(connections.OsInfo_WINDOWS)
+	if winResp.GetV1().GetConnectionResponse().GetOsInfo().GetType() != connections.OsInfo_WINDOWS {
+		t.Fatalf("expected WINDOWS OS info in response")
+	}
+
+	// 6. Consent gate defers hotspot upgrade until onConsentAccepted runs.
+	uGate := &upgradeState{localID: "RX01", allowWifiAP: true, consentGate: true}
+	uGate.offerLocalHotspotUpgrade(context.Background(), newWireConn(nil), false)
+	if !uGate.deferredHotspot || uGate.localAPStarted {
+		t.Fatalf("expected hotspot to be deferred while consentGate=true and consentAccepted=false")
+	}
 }
 
 type mockBTAddr string
@@ -833,6 +853,10 @@ func TestSendOutboundBluetoothChunkLimitAndMetadata(t *testing.T) {
 			return
 		}
 		if err := wc.sendSharingFrame(newPairedKeyResultUnableFrame()); err != nil {
+			recvDone <- err
+			return
+		}
+		if _, err := readSharing(); err != nil {
 			recvDone <- err
 			return
 		}
