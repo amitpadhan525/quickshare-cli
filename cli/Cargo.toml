@@ -1,0 +1,26 @@
+[package]
+name = "quickshare"
+version = "0.11.5"
+edition = "2024"
+description = "Linux Quick Share CLI backed by open-quickshare (rqs_lib)"
+
+[[bin]]
+name = "quickshare"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+dirs-next = { package = "directories", version = "6.0" }
+rqs_lib = { path = "../core_lib" }
+tokio = { version = "1.43", features = [
+    "macros",
+    "rt-multi-thread",
+    "sync",
+    "time",
+    "signal",
+    "io-std",
+    "io-util",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
