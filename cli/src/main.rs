@@ -126,9 +126,13 @@ enum Command {
         #[arg(long)]
         no_ble: bool,
 
-        /// Outbound metadata profile: windows (default), linux, norole, or plain
+        /// Metadata profile: windows (default), linux, norole, or plain
         #[arg(long, default_value = "windows")]
         send_meta: String,
+
+        /// Skip confirmation prompt and send immediately when a unique target is found
+        #[arg(short = 'y', long)]
+        yes: bool,
     },
 }
 
@@ -137,7 +141,7 @@ fn init_logging(verbose: bool) {
         EnvFilter::builder().from_env_lossy()
     } else if verbose {
         EnvFilter::builder()
-            .parse_lossy("TRACE,mdns_sd=ERROR,polling=ERROR,neli=ERROR,bluez_async=ERROR")
+            .parse_lossy("INFO,rqs_lib=TRACE,mdns_sd=ERROR,polling=ERROR,neli=ERROR,bluez_async=ERROR,bluer=INFO,btleplug=INFO")
     } else {
         EnvFilter::builder()
             .parse_lossy("WARN,mdns_sd=OFF,rqs_lib::hdl::hotspot=INFO,rqs_lib::hdl::blea=INFO")
@@ -533,6 +537,7 @@ async fn run_send(
     ble: bool,
     no_ble: bool,
     send_meta: String,
+    yes: bool,
 ) -> Result<()> {
     if ble {
         unsafe { std::env::set_var("PACKET_PREFER_BLE", "on") };
@@ -622,16 +627,18 @@ async fn run_send(
         }
     } else if candidates.len() == 1 {
         let ei = &candidates[0];
-        let ans = prompt_line(&format!(
-            "Send to {:?} [{}] ({})? [y/N]: ",
-            ei.name.as_deref().unwrap_or("<unnamed>"),
-            transport_label(ei),
-            endpoint_target_summary(ei)
-        ))
-        .await?;
-        if !matches!(ans.to_ascii_lowercase().as_str(), "y" | "yes") {
-            rqs.stop().await;
-            return Err(anyhow!("canceled"));
+        if !yes {
+            let ans = prompt_line(&format!(
+                "Send to {:?} [{}] ({})? [y/N]: ",
+                ei.name.as_deref().unwrap_or("<unnamed>"),
+                transport_label(ei),
+                endpoint_target_summary(ei)
+            ))
+            .await?;
+            if !matches!(ans.to_ascii_lowercase().as_str(), "y" | "yes") {
+                rqs.stop().await;
+                return Err(anyhow!("canceled"));
+            }
         }
         candidates.into_iter().next().unwrap()
     } else {
@@ -809,7 +816,8 @@ async fn main() -> Result<()> {
             ble,
             no_ble,
             send_meta,
-        } => run_send(files, to, timeout, name, ble, no_ble, send_meta).await,
+            yes,
+        } => run_send(files, to, timeout, name, ble, no_ble, send_meta, yes).await,
     }
 }
 
