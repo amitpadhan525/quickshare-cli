@@ -119,12 +119,22 @@ func disconnectBluezLEDevice(addr [6]byte) {
 	}
 }
 
+func setBTRecvMTU(fd int, mtu uint16) {
+	// SOL_BLUETOOTH (274), BT_RCVMTU (13) from <bluetooth/bluetooth.h>;
+	// matches open-quickshare RECV_MTU=4096 so kernel LE CoC doesn't clip >672B SDUs.
+	var buf [2]byte
+	buf[0] = byte(mtu)
+	buf[1] = byte(mtu >> 8)
+	_ = unix.SetsockoptString(fd, unix.SOL_BLUETOOTH, 13, string(buf[:]))
+}
+
 func dialBLEL2CAPOnce(ctx context.Context, addr [6]byte, addrType string, psm uint16, bare bool) (net.Conn, error) {
 	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_STREAM, unix.BTPROTO_L2CAP)
 	if err != nil {
 		return nil, fmt.Errorf("create BLE L2CAP socket: %w", err)
 	}
 	setBTSecurityLow(fd)
+	setBTRecvMTU(fd, 4096)
 	_ = unix.Bind(fd, &unix.SockaddrL2{
 		PSM:      0,
 		Addr:     reverseMAC(localAdapterMAC()),
@@ -188,6 +198,7 @@ func ListenBLEL2CAP(ctx context.Context, adapterMAC [6]byte, slot0Fn func() []by
 		return 0, nil, fmt.Errorf("create BLE L2CAP listener socket: %w", err)
 	}
 	setBTSecurityLow(fd)
+	setBTRecvMTU(fd, 4096)
 
 	if adapterMAC == ([6]byte{}) {
 		adapterMAC = localAdapterMAC()
