@@ -340,8 +340,18 @@ func StartReceiverAdvertWithOptions(ctx context.Context, endpointID string, info
 				}
 
 				nextPaths, err := registerSet()
-				if err != nil {
-					continue
+				for err != nil {
+					debugLogf("re-register 0xFEF3 failed (%v); retrying in 2s", err)
+					select {
+					case <-ctx.Done():
+						stop()
+						return
+					case <-doneCh:
+						return
+					case <-cycleCh:
+					case <-time.After(2 * time.Second):
+					}
+					nextPaths, err = registerSet()
 				}
 				advMu.Lock()
 				select {

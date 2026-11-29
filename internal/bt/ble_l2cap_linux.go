@@ -189,6 +189,9 @@ func ListenBLEL2CAP(ctx context.Context, adapterMAC [6]byte, slot0Fn func() []by
 	}
 	setBTSecurityLow(fd)
 
+	if adapterMAC == ([6]byte{}) {
+		adapterMAC = localAdapterMAC()
+	}
 	sa := &unix.SockaddrL2{
 		PSM:      0,
 		Addr:     reverseMAC(adapterMAC),

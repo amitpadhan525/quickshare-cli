@@ -827,7 +827,7 @@ func (u *upgradeState) offerLocalHotspotUpgrade(ctx context.Context, wc *wireCon
 		u.mu.Unlock()
 		return
 	}
-	if u.localAPStarted || !u.allowWifiAP {
+	if u.localAPStarted || !u.allowWifiAP || u.inFlight || wc.isUpgraded() {
 		u.mu.Unlock()
 		return
 	}

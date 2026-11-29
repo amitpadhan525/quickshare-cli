@@ -192,3 +192,29 @@ func TestEndToEndFallbackToBluetoothWhenUpgradeFails(t *testing.T) {
 		t.Fatalf("BT fallback file mismatch (%d bytes vs %d)", len(got), len(payload))
 	}
 }
+
+func TestConsentGateSkipsLocalHotspotWhenAlreadyUpgraded(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+
+	wc := newWireConn(NewNetConnTransport(a, MediumBLEL2CAP))
+	wc.upgradeMu.Lock()
+	wc.upgraded = true
+	wc.upgradeMu.Unlock()
+
+	upg := &upgradeState{
+		localID:         "LOC1",
+		allowWifiAP:     true,
+		consentGate:     true,
+		consentAccepted: false,
+	}
+	upg.offerLocalHotspotUpgrade(context.Background(), wc, false)
+	if !upg.deferredHotspot {
+		t.Fatalf("expected initial offer before consent to defer")
+	}
+	upg.onConsentAccepted(context.Background(), wc)
+	if upg.localAPStarted {
+		t.Fatalf("expected offerLocalHotspotUpgrade not to start local AP once already upgraded")
+	}
+}

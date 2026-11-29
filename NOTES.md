@@ -72,3 +72,11 @@
 ### Still Unverified
 - Live over-the-air end-to-end phone transfers (off-LAN Phone -> Laptop and Laptop -> Phone) have not been executed against a physical phone from this session.
 - If `ufw` is active on your laptop (`systemctl is-active ufw` -> `active`), unsolicited incoming hotspot TCP connections on port `45333` require `sudo ufw allow 45333/tcp`.
+
+---
+
+## Off-LAN Bug Fixes (Live Air Capture + BlueZ/Upgrade Audit)
+- [internal/ble/payload.go](internal/ble/payload.go): Fixed `ParseReceiverServiceData` for real Android `0x4a` fast BLE advertisements (omits the 3-byte `service_id_hash`, placing `EndpointID` at offset `1` per `open-quickshare/ble_client.rs#L88-L115`), and guarded PSM extraction (`!isFast`) so trailing TLV bytes on fast beacons cannot fabricate a fake L2CAP PSM. Verified against captured live air bytes in `TestParseFastAdvWithoutServiceHashAndTrailingNonPSM`.
+- [internal/ble/ble_linux.go](internal/ble/ble_linux.go): Retried `registerSet()` on transient BlueZ `RegisterAdvertisement` failures (such as `Failed (0x03)` on 2-slot controllers) during advertisement cycling instead of abandoning receiver BLE adverts.
+- [internal/bt/ble_l2cap_linux.go](internal/bt/ble_l2cap_linux.go): Resolved `localAdapterMAC()` in `ListenBLEL2CAP` when callers pass `[6]byte{}`, matching `open-quickshare/l2cap.rs#L139-L143`.
+- [internal/session/common.go](internal/session/common.go) & [internal/session/upgrade.go](internal/session/upgrade.go): Guarded `offerLocalHotspotUpgrade` against `u.inFlight` / `wc.isUpgraded()` so deferred consent (`consentGate`) cannot start a competing local SoftAP after a peer Wi-Fi Direct / Hotspot upgrade is already in progress or active (`TestConsentGateSkipsLocalHotspotWhenAlreadyUpgraded`).

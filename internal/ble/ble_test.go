@@ -3,6 +3,7 @@ package ble
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/hex"
 	"strings"
 	"testing"
 
@@ -206,5 +207,27 @@ func TestSetDebugLogger(t *testing.T) {
 	debugLogf("test-%s-%d", "hex", 42)
 	if len(logs) != 1 || logs[0] != "test-hex-42" {
 		t.Fatalf("unexpected debug logs: %v", logs)
+	}
+}
+
+func TestParseFastAdvWithoutServiceHashAndTrailingNonPSM(t *testing.T) {
+	// Live Android 0xFEF3 0x4a fast advertisement (no 3-byte service_id_hash inside inner frame),
+	// followed by token and extra TLV bytes whose bit 0 happens to be 1 (must not fabricate a PSM).
+	raw, err := hex.DecodeString("4a17234b4f544a1132e61e5d609d79c17bd6e6a735808e7ecee8820227a1178faea1a90b3336b05b61660fe64bc313406135c0301aa939bf48841a4789216a831501ffff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseReceiverServiceData(raw)
+	if err != nil {
+		t.Fatalf("ParseReceiverServiceData(0x4a fast): %v", err)
+	}
+	if parsed.EndpointID != "KOTJ" {
+		t.Fatalf("EndpointID = %q, want KOTJ", parsed.EndpointID)
+	}
+	if parsed.EndpointInfo.DeviceType != protocol.DevicePhone {
+		t.Fatalf("DeviceType = %v, want %v", parsed.EndpointInfo.DeviceType, protocol.DevicePhone)
+	}
+	if parsed.BLEPSM != 0 {
+		t.Fatalf("BLEPSM = %d, want 0 for fast advertisement", parsed.BLEPSM)
 	}
 }

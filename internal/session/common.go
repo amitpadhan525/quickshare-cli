@@ -179,6 +179,13 @@ func (w *wireConn) isLowBandwidth() bool {
 	return low
 }
 
+func (w *wireConn) isUpgraded() bool {
+	w.upgradeMu.Lock()
+	up := w.upgraded || w.pendingConn != nil
+	w.upgradeMu.Unlock()
+	return up
+}
+
 func (w *wireConn) waitWriterUnpaused() error {
 	for {
 		w.upgradeMu.Lock()

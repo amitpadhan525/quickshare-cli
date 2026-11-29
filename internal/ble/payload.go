@@ -366,11 +366,13 @@ func ParseReceiverServiceData(sd []byte) (*ParsedAdvert, error) {
 
 	var inner []byte
 	var extraFields []byte
+	var isFast bool
 	switch {
 	case sd[0] == protocol.PCP && bytes.Equal(sd[1:4], quickShareSvcHash[:]):
 		inner = sd
 	case (sd[0]>>5) == 2 && (sd[0]&0x02) != 0 && len(sd) >= 12 && sd[2] == protocol.PCP:
 		// Fast advertisement variant: [hdr(1)] [len(1)] [inner...] [token(2)] [extraFields...]
+		isFast = true
 		dataLen := int(sd[1])
 		if dataLen <= 0 || 2+dataLen > len(sd) {
 			return nil, fmt.Errorf("invalid fast BLE advertisement inner length %d", dataLen)
@@ -392,15 +394,26 @@ func ParseReceiverServiceData(sd []byte) (*ParsedAdvert, error) {
 		return nil, errors.New("not a NearbySharing 0xFEF3 advertisement")
 	}
 
-	if len(inner) < 9 || inner[0] != protocol.PCP || !bytes.Equal(inner[1:4], quickShareSvcHash[:]) {
+	if len(inner) < 6 || inner[0] != protocol.PCP {
 		return nil, errors.New("inner BLE frame missing NearbySharing PCP header")
 	}
-	endpointID := string(inner[4:8])
-	infoLen := int(inner[8])
-	if 9+infoLen > len(inner) {
-		return nil, fmt.Errorf("truncated endpoint info in BLE frame (%d > %d)", 9+infoLen, len(inner))
+	// Fast BLE adverts (0x4a) omit the 3-byte service_id_hash and start EndpointID at offset 1,
+	// while full 0x48 adverts include service_id_hash before EndpointID (offset 4).
+	eidAt := 4
+	if isFast && (len(inner) < 9 || !bytes.Equal(inner[1:4], quickShareSvcHash[:])) {
+		eidAt = 1
+	} else if len(inner) < 9 || !bytes.Equal(inner[1:4], quickShareSvcHash[:]) {
+		return nil, errors.New("inner BLE frame missing NearbySharing service hash")
 	}
-	epInfo, err := protocol.ParseEndpointInfo(inner[9 : 9+infoLen])
+	if len(inner) < eidAt+5 {
+		return nil, fmt.Errorf("inner BLE frame too short (%d bytes)", len(inner))
+	}
+	endpointID := string(inner[eidAt : eidAt+4])
+	infoLen := int(inner[eidAt+4])
+	if eidAt+5+infoLen > len(inner) {
+		return nil, fmt.Errorf("truncated endpoint info in BLE frame (%d > %d)", eidAt+5+infoLen, len(inner))
+	}
+	epInfo, err := protocol.ParseEndpointInfo(inner[eidAt+5 : eidAt+5+infoLen])
 	if err != nil {
 		return nil, err
 	}
@@ -409,7 +422,7 @@ func ParseReceiverServiceData(sd []byte) (*ParsedAdvert, error) {
 		EndpointID:   endpointID,
 		EndpointInfo: epInfo,
 	}
-	rest := inner[9+infoLen:]
+	rest := inner[eidAt+5+infoLen:]
 	if len(rest) >= 6 {
 		var mac [6]byte
 		copy(mac[:], rest[:6])
@@ -418,7 +431,7 @@ func ParseReceiverServiceData(sd []byte) (*ParsedAdvert, error) {
 			res.HasBTAddr = true
 		}
 	}
-	if len(extraFields) >= 3 && (extraFields[0]&0x01) != 0 {
+	if !isFast && len(extraFields) >= 3 && (extraFields[0]&0x01) != 0 {
 		res.BLEPSM = binary.BigEndian.Uint16(extraFields[1:3])
 	}
 	return res, nil
