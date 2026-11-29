@@ -34,8 +34,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::hdl::{
     CMD_REQUEST_DATA_CONNECTION, CMD_RESPONSE_DATA_CONNECTION_READY, EndpointInfo,
-    MigratableStream, SOCKET_CTRL_DISCONNECTION, SVC_HASH, build_ack_frame, build_intro_frame,
-    read_frame, send_frame,
+    MigratableStream, SOCKET_CTRL_DISCONNECTION, SVC_HASH, build_ack_frame,
+    build_disconnection_frame, build_intro_frame, read_frame, send_frame,
 };
 use crate::utils::{DeviceType, RemoteDeviceInfo};
 
@@ -372,14 +372,14 @@ pub async fn dial(
 ) -> Result<MigratableStream, anyhow::Error> {
     let local = adapter.address().await?;
 
-    // Drop any ACL link BlueZ still holds to the phone from discovery: while one
-    // is up, the raw L2CAP `connect()` returns instant success on a channel that
-    // isn't actually established. Best-effort -- the retry below is the backstop.
+    // Drop any active ACL link BlueZ still holds to the phone from discovery: while one
+    // is up, the raw L2CAP `connect()` can return instant success on an unestablished CoC.
     if let Ok(dev) = adapter.device(target.addr) {
-        let _ = dev.disconnect().await;
+        if dev.is_connected().await.unwrap_or(false) {
+            let _ = dev.disconnect().await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
-    // Let BlueZ finish winding the scan/disconnect down before we connect.
-    tokio::time::sleep(Duration::from_millis(500)).await;
 
     // `bluer`'s connect returns Ok without validating when the `connect()`
     // syscall succeeds *immediately* (SO_ERROR is only checked on the
@@ -538,7 +538,12 @@ async fn bridge(mut stream: Stream, local: tokio::io::DuplexStream, mut leftover
             }
             r = local_rd.read(&mut rbuf) => {
                 match r {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        let _ = stream.write_all(&build_disconnection_frame()).await;
+                        let _ = stream.flush().await;
+                        let _ = stream.shutdown().await;
+                        break;
+                    }
                     Ok(n) => {
                         out_buf.extend_from_slice(&rbuf[..n]);
                         // Re-frame each complete [u32 len][entry] the outbound side wrote.

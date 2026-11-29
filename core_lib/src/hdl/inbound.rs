@@ -549,12 +549,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
                     false,
                 )
                 .await;
-
-                // The encrypted connection is up: flag a Wi-Fi bandwidth upgrade
-                // (BLE sessions only). The BLE session loop runs the handoff.
-                if self.bwu_tcp_port.is_some() {
-                    self.bwu_pending = true;
-                }
             }
             _ => {
                 debug!("Handling SecureMessage frame");
@@ -1576,6 +1570,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
         )
         .await;
 
+        // Upgrade to Wi-Fi after consent so PairedKey + Introduction stay intact
+        // on BLE and only real file transfers pay the TCP/Hotspot upgrade setup.
+        if self.bwu_tcp_port.is_some() && !self.state.transferred_files.is_empty() {
+            self.bwu_pending = true;
+        }
+
         Ok(())
     }
 
@@ -2087,27 +2087,8 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         // Drain the BLE channel completely, then swap (see drain_prior_channel).
         self.drain_prior_channel().await?;
 
-        // Tell the phone the prior (BLE) channel is closing so it stops pausing the
-        // new channel and resumes immediately (avoids a ~10s phone-side timeout).
-        // Sent plaintext (unencrypted) per the protocol, and given a moment to flush
-        // through the weave bridge before we drop the BLE side.
-        let disc = OfflineFrame {
-            version: Some(location_nearby_connections::offline_frame::Version::V1.into()),
-            v1: Some(location_nearby_connections::V1Frame {
-                r#type: Some(
-                    location_nearby_connections::v1_frame::FrameType::Disconnection.into(),
-                ),
-                disconnection: Some(location_nearby_connections::DisconnectionFrame {
-                    request_safe_to_disconnect: Some(false),
-                    ack_safe_to_disconnect: Some(false),
-                }),
-                ..Default::default()
-            }),
-        };
-        let _ = self.send_frame(disc.encode_to_vec()).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
-
-        // Swap to the TCP channel; the payload loop resumes over Wi-Fi.
+        // Swap to the TCP channel; dropping MigratableStream::Ble signals the
+        // L2CAP weave bridge to send SOCKET_CTRL_DISCONNECTION and close cleanly.
         self.socket = crate::hdl::MigratableStream::Tcp(tcp);
         info!("BWU: upgraded to Wi-Fi-LAN; payload continues over TCP");
         // Announce ourselves on the new channel (both sides restart keep-alives
@@ -2229,23 +2210,6 @@ impl InboundRequest<crate::hdl::MigratableStream> {
 
         // Drain the BLE channel completely, then swap (see drain_prior_channel).
         self.drain_prior_channel().await?;
-
-        // Tell the phone the prior (BLE) channel is closing, then swap.
-        let disc = OfflineFrame {
-            version: Some(location_nearby_connections::offline_frame::Version::V1.into()),
-            v1: Some(location_nearby_connections::V1Frame {
-                r#type: Some(
-                    location_nearby_connections::v1_frame::FrameType::Disconnection.into(),
-                ),
-                disconnection: Some(location_nearby_connections::DisconnectionFrame {
-                    request_safe_to_disconnect: Some(false),
-                    ack_safe_to_disconnect: Some(false),
-                }),
-                ..Default::default()
-            }),
-        };
-        let _ = self.send_frame(disc.encode_to_vec()).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
 
         self.hotspot_guard = Some(guard);
         self.socket = crate::hdl::MigratableStream::Tcp(tcp);

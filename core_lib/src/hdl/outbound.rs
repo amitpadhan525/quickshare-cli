@@ -367,28 +367,44 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
         let meta_exp = std::env::var("PACKET_SEND_META")
             .ok()
             .map(|v| v.to_ascii_lowercase());
-        let medium_metadata = match meta_exp.as_deref() {
-            Some("plain") => None,
-            Some("norole") => Some(location_nearby_connections::MediumMetadata {
-                supports_5_ghz: Some(true),
-                ip_address: crate::utils::local_ipv4().map(|ip| ip.to_vec()),
-                ap_frequency: Some(-1),
-                ..Default::default()
-            }),
-            _ => Some(location_nearby_connections::MediumMetadata {
-                supports_5_ghz: Some(true),
-                ip_address: crate::utils::local_ipv4().map(|ip| ip.to_vec()),
-                ap_frequency: Some(-1),
-                medium_role: Some(location_nearby_connections::MediumRole {
-                    support_wifi_direct_group_owner: Some(true),
-                    support_wifi_hotspot_host: Some(true),
+        let ble_only = !self.mediums.is_empty() && self.mediums.iter().all(|m| *m == 10);
+        let medium_metadata = if ble_only {
+            None
+        } else {
+            match meta_exp.as_deref() {
+                Some("plain") => None,
+                Some("norole") => Some(location_nearby_connections::MediumMetadata {
+                    supports_5_ghz: Some(true),
+                    ip_address: crate::utils::local_ipv4().map(|ip| ip.to_vec()),
+                    ap_frequency: Some(-1),
                     ..Default::default()
                 }),
-                supported_wifi_direct_auth_types: vec![
-                    location_nearby_connections::medium_metadata::WifiDirectAuthType::WifiDirectWithPassword.into(),
-                ],
-                ..Default::default()
-            }),
+                Some("linux") => Some(location_nearby_connections::MediumMetadata {
+                    supports_5_ghz: Some(true),
+                    ip_address: crate::utils::local_ipv4().map(|ip| ip.to_vec()),
+                    ap_frequency: Some(-1),
+                    medium_role: Some(location_nearby_connections::MediumRole {
+                        support_wifi_hotspot_client: Some(true),
+                        support_wifi_direct_group_client: Some(true),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                _ => Some(location_nearby_connections::MediumMetadata {
+                    supports_5_ghz: Some(true),
+                    ip_address: crate::utils::local_ipv4().map(|ip| ip.to_vec()),
+                    ap_frequency: Some(-1),
+                    medium_role: Some(location_nearby_connections::MediumRole {
+                        support_wifi_direct_group_owner: Some(true),
+                        support_wifi_hotspot_host: Some(true),
+                        ..Default::default()
+                    }),
+                    supported_wifi_direct_auth_types: vec![
+                        location_nearby_connections::medium_metadata::WifiDirectAuthType::WifiDirectWithPassword.into(),
+                    ],
+                    ..Default::default()
+                }),
+            }
         };
         let request = location_nearby_connections::OfflineFrame {
             version: Some(location_nearby_connections::offline_frame::Version::V1.into()),
@@ -535,22 +551,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                     location_nearby_connections::v1_frame::FrameType::ConnectionResponse.into(),
                 ),
                 connection_response: Some(location_nearby_connections::ConnectionResponseFrame {
+                    status: Some(0),
                     response: Some(
                         location_nearby_connections::connection_response_frame::ResponseStatus::Accept.into(),
                     ),
-                    // Present as WINDOWS: GmsCore's dynamic role switch (the phone
-                    // asking US to host the Wi-Fi Direct/hotspot link when there is
-                    // no shared LAN) only fires for an Android⇄Windows pair — it has
-                    // no rule for LINUX. Same interop shim as Quick Share for
-                    // Windows; the protocol is identical from here on.
-                    // `PACKET_SEND_META=plain|linux` drops the shim (paired-key
-                    // disconnect experiment).
-                    os_info: match std::env::var("PACKET_SEND_META")
-                        .ok()
-                        .map(|v| v.to_ascii_lowercase())
-                        .as_deref()
-                    {
-                        Some("plain") | Some("linux") => None,
+                    // Present as WINDOWS only when Wi-Fi mediums are advertised (for
+                    // Android<->Windows dynamic role switch). For BLE-only small
+                    // transfers (`mediums == [10]`) or `PACKET_SEND_META=linux`, identify
+                    // cleanly as LINUX matching `inbound.rs`.
+                    os_info: match (
+                        !self.mediums.is_empty() && self.mediums.iter().all(|m| *m == 10),
+                        std::env::var("PACKET_SEND_META")
+                            .ok()
+                            .map(|v| v.to_ascii_lowercase())
+                            .as_deref(),
+                    ) {
+                        (_, Some("plain")) => None,
+                        (true, _) | (_, Some("linux")) => Some(location_nearby_connections::OsInfo {
+                            r#type: Some(
+                                location_nearby_connections::os_info::OsType::Linux.into(),
+                            ),
+                        }),
                         _ => Some(location_nearby_connections::OsInfo {
                             r#type: Some(
                                 location_nearby_connections::os_info::OsType::Windows.into(),

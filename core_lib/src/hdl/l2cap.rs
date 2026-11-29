@@ -44,6 +44,13 @@ const SOCKET_CTRL_PACKET_ACK: u8 = 3;
 /// it -- a pause visible at the head of every session until now.
 /// `08 01` type=INTRODUCTION, `12 len` introduction submessage,
 /// `0a 03 fc9f5e` service id hash, `10 02` socket version 2.
+fn frame_with_len(msg: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(4 + msg.len());
+    frame.extend_from_slice(&(msg.len() as u32).to_be_bytes());
+    frame.extend_from_slice(msg);
+    frame
+}
+
 pub(crate) fn build_intro_frame() -> Vec<u8> {
     let mut msg = vec![
         0u8,
@@ -58,10 +65,24 @@ pub(crate) fn build_intro_frame() -> Vec<u8> {
     ];
     msg.extend_from_slice(&SVC_HASH);
     msg.extend_from_slice(&[0x10, 0x02]);
-    let mut frame = Vec::with_capacity(4 + msg.len());
-    frame.extend_from_slice(&(msg.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&msg);
-    frame
+    frame_with_len(&msg)
+}
+
+/// Builds a `[u32 len][00 00 00][SocketControlFrame]` DISCONNECTION frame for `SVC_HASH`.
+pub(crate) fn build_disconnection_frame() -> Vec<u8> {
+    let mut msg = vec![
+        0u8,
+        0,
+        0,
+        0x08,
+        SOCKET_CTRL_DISCONNECTION,
+        0x1a,
+        0x05,
+        0x0a,
+        0x03,
+    ];
+    msg.extend_from_slice(&SVC_HASH);
+    frame_with_len(&msg)
 }
 
 pub(crate) fn build_ack_frame(acked: usize) -> Vec<u8> {
@@ -92,10 +113,7 @@ pub(crate) fn build_ack_frame(acked: usize) -> Vec<u8> {
     msg.extend_from_slice(&SVC_HASH);
     msg.push(0x10);
     msg.extend_from_slice(&varint);
-    let mut frame = Vec::with_capacity(4 + msg.len());
-    frame.extend_from_slice(&(msg.len() as u32).to_be_bytes());
-    frame.extend_from_slice(&msg);
-    frame
+    frame_with_len(&msg)
 }
 
 /// Android caps its L2CAP transmit packets at 1024 bytes; receive room beyond
@@ -390,7 +408,12 @@ async fn serve_weave_messages(
             }
             r = local_rd.read(&mut rbuf) => {
                 match r {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        let _ = stream.write_all(&build_disconnection_frame()).await;
+                        let _ = stream.flush().await;
+                        let _ = stream.shutdown().await;
+                        break;
+                    }
                     Ok(n) => {
                         out_buf.extend_from_slice(&rbuf[..n]);
                         loop {
@@ -575,5 +598,28 @@ async fn run_inbound(
                 warn!("{INNER_NAME}: BWU failed, staying on L2CAP: {e}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_ack_frame, build_disconnection_frame, build_intro_frame};
+
+    #[test]
+    fn socket_control_frames_have_valid_length_headers() {
+        let intro = build_intro_frame();
+        assert_eq!(u32::from_be_bytes(intro[..4].try_into().unwrap()) as usize, intro.len() - 4);
+        assert_eq!(&intro[4..9], &[0, 0, 0, 0x08, 0x01]);
+
+        let disc = build_disconnection_frame();
+        assert_eq!(u32::from_be_bytes(disc[..4].try_into().unwrap()) as usize, disc.len() - 4);
+        assert_eq!(&disc[4..9], &[0, 0, 0, 0x08, 0x02]);
+
+        let ack = build_ack_frame(91);
+        assert_eq!(u32::from_be_bytes(ack[..4].try_into().unwrap()) as usize, ack.len() - 4);
+        assert_eq!(
+            &ack[4..],
+            &[0x00, 0x00, 0x00, 0x08, 0x03, 0x22, 0x07, 0x0a, 0x03, 0xfc, 0x9f, 0x5e, 0x10, 0x5b]
+        );
     }
 }
