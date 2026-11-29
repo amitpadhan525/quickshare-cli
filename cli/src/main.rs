@@ -75,6 +75,14 @@ enum Command {
         /// Disable BLE L2CAP listener (force GATT Weave)
         #[arg(long)]
         no_l2cap: bool,
+
+        /// Disable background BLE 0xFE2C wake-up scanning while advertising receiver
+        #[arg(long)]
+        no_ble_listener: bool,
+
+        /// BLE receiver advertisement layout: dual (default), header (15/17B GATT/PSM), or full
+        #[arg(long, default_value = "dual")]
+        advert_mode: String,
     },
 
     /// Discover nearby Quick Share devices over Wi-Fi (mDNS) and BLE
@@ -117,6 +125,10 @@ enum Command {
         /// Disable BLE recipient scanning (mDNS only)
         #[arg(long)]
         no_ble: bool,
+
+        /// Outbound metadata profile: windows (default), linux, norole, or plain
+        #[arg(long, default_value = "windows")]
+        send_meta: String,
     },
 }
 
@@ -128,7 +140,7 @@ fn init_logging(verbose: bool) {
             .parse_lossy("TRACE,mdns_sd=ERROR,polling=ERROR,neli=ERROR,bluez_async=ERROR")
     } else {
         EnvFilter::builder()
-            .parse_lossy("WARN,rqs_lib::hdl::hotspot=INFO,rqs_lib::hdl::blea=INFO")
+            .parse_lossy("WARN,mdns_sd=OFF,rqs_lib::hdl::hotspot=INFO,rqs_lib::hdl::blea=INFO")
     };
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -252,10 +264,17 @@ async fn run_receive(
     once: bool,
     visibility: VisibilityArg,
     no_l2cap: bool,
+    no_ble_listener: bool,
+    advert_mode: String,
 ) -> Result<()> {
     if no_l2cap {
-        // Safe single-threaded init prior to spawning RQS tasks.
         unsafe { std::env::set_var("PACKET_BLE_L2CAP", "off") };
+    }
+    if no_ble_listener {
+        unsafe { std::env::set_var("PACKET_BLE_LISTENER", "off") };
+    }
+    if !advert_mode.eq_ignore_ascii_case("dual") {
+        unsafe { std::env::set_var("PACKET_BLE_ADVERT", advert_mode) };
     }
 
     let out_dir = dir.unwrap_or_else(default_download_dir);
@@ -513,12 +532,16 @@ async fn run_send(
     name: Option<String>,
     ble: bool,
     no_ble: bool,
+    send_meta: String,
 ) -> Result<()> {
     if ble {
         unsafe { std::env::set_var("PACKET_PREFER_BLE", "on") };
     }
     if no_ble {
         unsafe { std::env::set_var("PACKET_BLE_SEND", "off") };
+    }
+    if !send_meta.eq_ignore_ascii_case("windows") {
+        unsafe { std::env::set_var("PACKET_SEND_META", send_meta) };
     }
 
     let mut resolved_files = Vec::with_capacity(files.len());
@@ -757,7 +780,22 @@ async fn main() -> Result<()> {
             once,
             visibility,
             no_l2cap,
-        } => run_receive(name, dir, port, auto_accept, once, visibility, no_l2cap).await,
+            no_ble_listener,
+            advert_mode,
+        } => {
+            run_receive(
+                name,
+                dir,
+                port,
+                auto_accept,
+                once,
+                visibility,
+                no_l2cap,
+                no_ble_listener,
+                advert_mode,
+            )
+            .await
+        }
         Command::Discover {
             timeout,
             ble_only,
@@ -770,7 +808,8 @@ async fn main() -> Result<()> {
             name,
             ble,
             no_ble,
-        } => run_send(files, to, timeout, name, ble, no_ble).await,
+            send_meta,
+        } => run_send(files, to, timeout, name, ble, no_ble, send_meta).await,
     }
 }
 
@@ -780,9 +819,9 @@ mod tests {
 
     #[test]
     fn cli_parses_subcommands() {
-        assert!(Cli::try_parse_from(["quickshare", "receive", "--auto-accept", "--once"]).is_ok());
+        assert!(Cli::try_parse_from(["quickshare", "receive", "--auto-accept", "--once", "--advert-mode", "header", "--no-ble-listener"]).is_ok());
         assert!(Cli::try_parse_from(["quickshare", "discover", "--timeout", "5", "--ble-only"]).is_ok());
-        assert!(Cli::try_parse_from(["quickshare", "send", "--ble", "--to", "Phone", "a.txt"]).is_ok());
+        assert!(Cli::try_parse_from(["quickshare", "send", "--ble", "--send-meta", "linux", "--to", "Phone", "a.txt"]).is_ok());
     }
 
     #[test]

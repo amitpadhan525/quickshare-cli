@@ -157,12 +157,17 @@ impl RQS {
 
         #[cfg(feature = "experimental")]
         {
-            if let Ok(ble) = BleListener::new(self.ble_sender.clone())
-                .await
-                .inspect_err(|err| warn!("BleListener: {}", err))
+            if !std::env::var("PACKET_BLE_LISTENER")
+                .map(|v| v.eq_ignore_ascii_case("off") || v == "0")
+                .unwrap_or(false)
             {
-                let ctk = ctoken.clone();
-                tracker.spawn(async move { ble.run(ctk).await });
+                if let Ok(ble) = BleListener::new(self.ble_sender.clone())
+                    .await
+                    .inspect_err(|err| warn!("BleListener: {}", err))
+                {
+                    let ctk = ctoken.clone();
+                    tracker.spawn(async move { ble.run(ctk).await });
+                }
             }
         }
 
