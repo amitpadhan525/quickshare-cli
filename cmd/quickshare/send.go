@@ -32,9 +32,16 @@ func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 	urlFlag := fsFlags.String("url", "", "Send a URL instead of files")
 	useQR := fsFlags.Bool("qr", false, "Display a Quick Share QR code for phone/tablet pairing")
 	timeout := fsFlags.Duration("timeout", 0, "Discovery timeout (default from config)")
+	bleFlag := fsFlags.Bool("ble", appCfg.BetaOfflineTransport, "Enable BlueZ BLE/BT discovery, handshake, and Wi-Fi upgrades")
+	bleDebug := fsFlags.Bool("ble-debug", false, "Log raw BLE 0xFEF3/0xFE2C advertisement bytes and GATT reads")
 	beta := fsFlags.Bool("beta", appCfg.BetaOfflineTransport, "[BETA] Enable BLE/BT discovery & Wi-Fi Direct/Hotspot upgrade")
 	if err := fsFlags.Parse(args); err != nil {
 		return err
+	}
+	useBLE := *bleFlag || *beta
+	if *bleDebug {
+		ble.SetDebugLogger(func(msg string) { fmt.Fprintf(os.Stderr, "  [BLE-DEBUG] %s\n", msg) })
+		defer ble.SetDebugLogger(nil)
 	}
 
 	if *text != "" && *urlFlag != "" {
@@ -73,7 +80,7 @@ func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 			useQR:      *useQR,
 			timeout:    effTimeout,
 			port:       appCfg.Port,
-			beta:       *beta,
+			beta:       useBLE,
 		})
 	}
 
@@ -90,7 +97,7 @@ func runSend(ctx context.Context, args []string, appCfg config.Config) error {
 		useQR:      *useQR,
 		timeout:    effTimeout,
 		port:       appCfg.Port,
-		beta:       *beta,
+		beta:       useBLE,
 	})
 }
 
@@ -165,15 +172,15 @@ func sendToPeer(ctx context.Context, endpointID string, cfg sendConfig, peer dis
 		peer = resolveOfflinePeer(ctx, endpointID, peer, cfg.beta)
 	}
 
-	conn, err := dialPeerWithWakeup(ctx, endpointID, peer, cfg.beta)
+	tr, err := dialPeerWithWakeup(ctx, endpointID, peer, cfg.beta)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
+	defer tr.Close()
 
 	var upgPort int
-	var acceptUpgFn func(string) (<-chan net.Conn, func())
-	if cfg.beta && conn.RemoteAddr() != nil && conn.RemoteAddr().Network() == "bluetooth" {
+	var acceptUpgFn func(string) (<-chan session.Transport, func())
+	if cfg.beta && session.IsLowBandwidthMedium(tr.Medium()) {
 		var stopUpg func()
 		upgPort, acceptUpgFn, stopUpg = startUpgradeListener(cfg.port)
 		if stopUpg != nil {
@@ -185,7 +192,7 @@ func sendToPeer(ctx context.Context, endpointID string, cfg sendConfig, peer dis
 	}
 
 	var progressPrinted bool
-	err = session.SendOutbound(ctx, conn, session.OutboundRequest{
+	err = session.SendOutbound(ctx, tr, session.OutboundRequest{
 		LocalEndpointID:   endpointID,
 		LocalName:         cfg.localName,
 		LocalDeviceType:   devType,
@@ -350,15 +357,15 @@ func peerMatches(p discovery.Peer, target string) bool {
 	return p.Name != "" && strings.Contains(strings.ToLower(p.Name), t)
 }
 
-func dialPeerWithWakeup(ctx context.Context, selfID string, p discovery.Peer, beta bool) (net.Conn, error) {
+func dialPeerWithWakeup(ctx context.Context, selfID string, p discovery.Peer, beta bool) (session.Transport, error) {
 	if beta && len(p.Addrs()) == 0 {
 		fastCtx, stopFast := context.WithCancel(ctx)
 		defer stopFast()
 		_, _ = ble.StartFastInit(fastCtx)
 
-		conn, err := dialPeer(ctx, p, beta)
+		tr, err := dialPeer(ctx, p, beta)
 		if err == nil || ctx.Err() != nil {
-			return conn, err
+			return tr, err
 		}
 		// Refresh BLE address/PSM in case the phone rotated its RPA or just woke up.
 		select {
@@ -413,7 +420,7 @@ func normalizeDeviceName(s string) string {
 	return b.String()
 }
 
-func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error) {
+func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (session.Transport, error) {
 	addrs := p.Addrs()
 	hasL2CAP := beta && p.BLEPSM > 0 && p.HasBLEAddr
 	hasRFCOMM := beta && p.HasBTAddr
@@ -423,7 +430,7 @@ func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error
 	var lastErr error
 	if len(addrs) > 0 {
 		if conn, err := dialTCPConcurrent(ctx, addrs, 3*time.Second); err == nil {
-			return conn, nil
+			return session.NewNetConnTransport(conn, session.MediumWifiLAN), nil
 		} else {
 			lastErr = err
 		}
@@ -433,14 +440,14 @@ func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error
 			// Skip Classic RFCOMM when BT MAC was not explicitly advertised to avoid OS pairing popups.
 			fmt.Printf("  [BETA] Connecting via BLE L2CAP (%s PSM %d)...\n", bt.FormatMAC(p.BLEAddr), p.BLEPSM)
 			if conn, err := bt.DialBLEL2CAP(ctx, p.BLEAddr, p.BLEAddrType, p.BLEPSM); err == nil {
-				return conn, nil
+				return session.NewNetConnTransport(conn, session.MediumBLEL2CAP), nil
 			} else {
 				lastErr = err
 			}
 		} else {
 			fmt.Printf("  [BETA] Connecting via Bluetooth (RFCOMM %s / BLE L2CAP #%d)...\n", bt.FormatMAC(p.BTAddr), p.BLEPSM)
-			if conn, err := raceBluetoothDial(ctx, p); err == nil {
-				return conn, nil
+			if tr, err := raceBluetoothDial(ctx, p); err == nil {
+				return tr, nil
 			} else {
 				lastErr = err
 			}
@@ -451,7 +458,7 @@ func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error
 		fmt.Printf("  [BETA] Connecting via Bluetooth RFCOMM (%s)...\n", bt.FormatMAC(p.BTAddr))
 		conn, err := bt.DialRFCOMM(ctx, p.BTAddr, bt.NearbySharingUUIDBytes())
 		if err == nil {
-			return conn, nil
+			return session.NewNetConnTransport(conn, session.MediumBluetoothRFCOMM), nil
 		}
 		lastErr = err
 	}
@@ -459,7 +466,7 @@ func dialPeer(ctx context.Context, p discovery.Peer, beta bool) (net.Conn, error
 		fmt.Printf("  [BETA] Connecting via BLE L2CAP (%s PSM %d)...\n", bt.FormatMAC(p.BLEAddr), p.BLEPSM)
 		conn, err := bt.DialBLEL2CAP(ctx, p.BLEAddr, p.BLEAddrType, p.BLEPSM)
 		if err == nil {
-			return conn, nil
+			return session.NewNetConnTransport(conn, session.MediumBLEL2CAP), nil
 		}
 		lastErr = err
 	}
@@ -505,17 +512,17 @@ func dialTCPConcurrent(ctx context.Context, addrs []string, timeout time.Duratio
 	return nil, lastErr
 }
 
-func raceBluetoothDial(ctx context.Context, p discovery.Peer) (net.Conn, error) {
+func raceBluetoothDial(ctx context.Context, p discovery.Peer) (session.Transport, error) {
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type dialRes struct {
-		conn net.Conn
-		err  error
+		tr  session.Transport
+		err error
 	}
 	ch := make(chan dialRes, 2)
 	go func() {
 		c, err := bt.DialRFCOMMOnce(raceCtx, p.BTAddr, bt.NearbySharingUUIDBytes())
-		ch <- dialRes{conn: c, err: err}
+		ch <- dialRes{tr: session.NewNetConnTransport(c, session.MediumBluetoothRFCOMM), err: err}
 	}()
 	// Stagger BLE L2CAP by 1.2s so fast Classic RFCOMM wins cleanly while stalled paging triggers L2CAP immediately.
 	l2Started := false
@@ -530,7 +537,7 @@ func raceBluetoothDial(ctx context.Context, p discovery.Peer) (net.Conn, error) 
 			case r := <-ch:
 				if r.err == nil {
 					cancel()
-					return r.conn, nil
+					return r.tr, nil
 				}
 				lastErr = r.err
 				remaining--
@@ -538,13 +545,13 @@ func raceBluetoothDial(ctx context.Context, p discovery.Peer) (net.Conn, error) 
 				l2Started = true
 				go func() {
 					c, err := bt.DialBLEL2CAP(raceCtx, p.BLEAddr, p.BLEAddrType, p.BLEPSM)
-					ch <- dialRes{conn: c, err: err}
+					ch <- dialRes{tr: session.NewNetConnTransport(c, session.MediumBLEL2CAP), err: err}
 				}()
 			case <-timer.C:
 				l2Started = true
 				go func() {
 					c, err := bt.DialBLEL2CAP(raceCtx, p.BLEAddr, p.BLEAddrType, p.BLEPSM)
-					ch <- dialRes{conn: c, err: err}
+					ch <- dialRes{tr: session.NewNetConnTransport(c, session.MediumBLEL2CAP), err: err}
 				}()
 			}
 		} else {
@@ -554,12 +561,12 @@ func raceBluetoothDial(ctx context.Context, p discovery.Peer) (net.Conn, error) 
 				cancel()
 				go func(left int) {
 					for range left {
-						if extra := <-ch; extra.conn != nil {
-							_ = extra.conn.Close()
+						if extra := <-ch; extra.tr != nil {
+							_ = extra.tr.Close()
 						}
 					}
 				}(remaining)
-				return r.conn, nil
+				return r.tr, nil
 			}
 			lastErr = r.err
 		}

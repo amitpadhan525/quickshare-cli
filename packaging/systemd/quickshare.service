@@ -1,0 +1,13 @@
+[Unit]
+Description=Quick Share CLI receiver (Wi-Fi LAN + BlueZ BLE/BT offline transfer)
+After=network-online.target bluetooth.service NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/quickshare receive --ble --auto-accept
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

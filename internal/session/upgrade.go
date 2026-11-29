@@ -18,26 +18,29 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+const maxHotspotRetries = 2
+
 type upgradeState struct {
-	mu              sync.Mutex
-	inFlight        bool
-	hotspotTried    bool
-	localAPStarted  bool
-	lanOffered      bool
-	preferLANOnce   bool
-	declinedAPOnce  bool
-	consentGate     bool
-	consentAccepted bool
-	deferredHotspot bool
-	cleanups        []func()
-	onStatus        func(string)
-	localID         string
-	peerID          string
-	allowWifiAP     bool
-	upgradePort     int
-	acceptUpgradeFn func(remoteEndpointID string) (<-chan net.Conn, func())
-	peerMediums     []connections.ConnectionRequestFrame_Medium
-	peerMeta        *connections.MediumMetadata
+	mu                sync.Mutex
+	inFlight          bool
+	hotspotTried      bool
+	hotspotRetryCount int
+	localAPStarted    bool
+	lanOffered        bool
+	preferLANOnce     bool
+	declinedAPOnce    bool
+	consentGate       bool
+	consentAccepted   bool
+	deferredHotspot   bool
+	cleanups          []func()
+	onStatus          func(string)
+	localID           string
+	peerID            string
+	allowWifiAP       bool
+	upgradePort       int
+	acceptUpgradeFn   func(remoteEndpointID string) (<-chan Transport, func())
+	peerMediums       []connections.ConnectionRequestFrame_Medium
+	peerMeta          *connections.MediumMetadata
 }
 
 func (u *upgradeState) onConsentAccepted(ctx context.Context, wc *wireConn) {
@@ -407,8 +410,12 @@ func (u *upgradeState) handleFrame(ctx context.Context, wc *wireConn, frame *con
 		} else if med == connections.BandwidthUpgradeNegotiationFrame_UpgradePathInfo_WIFI_HOTSPOT {
 			u.mu.Lock()
 			alreadyStarted := u.localAPStarted
+			canRetry := u.hotspotRetryCount < maxHotspotRetries
+			if canRetry && !alreadyStarted {
+				u.hotspotRetryCount++
+			}
 			u.mu.Unlock()
-			if !alreadyStarted && u.allowWifiAP && wifi.CanHostHotspot() {
+			if !alreadyStarted && canRetry && u.allowWifiAP && wifi.CanHostHotspot() {
 				u.offerLocalHotspotUpgrade(ctx, wc, false)
 			}
 		}
@@ -427,7 +434,7 @@ func (u *upgradeState) acceptUpgradePath(ctx context.Context, wc *wireConn, info
 	dialCtx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
 
-	var newConn net.Conn
+	var newConn Transport
 	var err error
 
 	switch info.GetMedium() {
@@ -441,7 +448,7 @@ func (u *upgradeState) acceptUpgradePath(ctx context.Context, wc *wireConn, info
 			return errors.New("incomplete WIFI_LAN upgrade info")
 		}
 		u.status(fmt.Sprintf("Upgrading channel to Wi-Fi LAN (%s)...", targets[0]))
-		newConn, err = dialFirstTarget(dialCtx, targets, 2500*time.Millisecond)
+		newConn, err = dialFirstTarget(dialCtx, MediumWifiLAN, targets, 2500*time.Millisecond)
 		if err != nil {
 			return err
 		}
@@ -461,7 +468,7 @@ func (u *upgradeState) acceptUpgradePath(ctx context.Context, wc *wireConn, info
 		}
 		port := int(cred.GetPort())
 		targets := collectHotspotTargets(cred, ifaceName, port)
-		newConn, err = dialFirstTarget(dialCtx, targets, 6*time.Second)
+		newConn, err = dialFirstTarget(dialCtx, MediumWifiHotspot, targets, 6*time.Second)
 		if err != nil {
 			cleanup()
 			return err
@@ -488,7 +495,11 @@ func (u *upgradeState) acceptUpgradePath(ctx context.Context, wc *wireConn, info
 		}
 		port := int(cred.GetPort())
 		if len(cred.GetIpV6Address()) == 16 {
-			newConn, err = wifi.DialIPv6LinkLocal(dialCtx, cred.GetIpV6Address(), ifaceName, port)
+			var v6c net.Conn
+			v6c, err = wifi.DialIPv6LinkLocal(dialCtx, cred.GetIpV6Address(), ifaceName, port)
+			if v6c != nil {
+				newConn = NewNetConnTransport(v6c, MediumWifiDirect)
+			}
 		}
 		if newConn == nil {
 			var fallbackTargets []string
@@ -503,7 +514,7 @@ func (u *upgradeState) acceptUpgradePath(ctx context.Context, wc *wireConn, info
 				addGW("192.168.49.1")
 			}
 			if len(fallbackTargets) > 0 {
-				newConn, err = dialFirstTarget(dialCtx, fallbackTargets, 6*time.Second)
+				newConn, err = dialFirstTarget(dialCtx, MediumWifiDirect, fallbackTargets, 6*time.Second)
 			}
 		}
 		if newConn == nil {
@@ -611,12 +622,12 @@ func collectHotspotTargets(cred *connections.BandwidthUpgradeNegotiationFrame_Up
 	return out
 }
 
-func dialFirstTarget(ctx context.Context, targets []string, perTargetTimeout time.Duration) (net.Conn, error) {
+func dialFirstTarget(ctx context.Context, medium Medium, targets []string, perTargetTimeout time.Duration) (Transport, error) {
 	var lastErr error
 	for _, target := range targets {
 		c, err := (&net.Dialer{Timeout: perTargetTimeout}).DialContext(ctx, "tcp", target)
 		if err == nil {
-			return c, nil
+			return NewNetConnTransport(c, medium), nil
 		}
 		lastErr = err
 	}
@@ -713,10 +724,10 @@ func (u *upgradeState) startHotspotUpgrade(ctx context.Context, wc *wireConn) {
 	}
 }
 
-func (u *upgradeState) openUpgradeEndpoint() (port int, waitFn func(ctx context.Context, waitTimeout time.Duration) (net.Conn, error), closeFn func()) {
+func (u *upgradeState) openUpgradeEndpoint() (port int, waitFn func(ctx context.Context, waitTimeout time.Duration) (Transport, error), closeFn func()) {
 	if u.upgradePort > 0 && u.acceptUpgradeFn != nil {
 		ch, unreg := u.acceptUpgradeFn(u.peerID)
-		return u.upgradePort, func(ctx context.Context, waitTimeout time.Duration) (net.Conn, error) {
+		return u.upgradePort, func(ctx context.Context, waitTimeout time.Duration) (Transport, error) {
 			t := time.NewTimer(waitTimeout)
 			defer t.Stop()
 			select {
@@ -724,11 +735,11 @@ func (u *upgradeState) openUpgradeEndpoint() (port int, waitFn func(ctx context.
 				return nil, ctx.Err()
 			case <-t.C:
 				return nil, context.DeadlineExceeded
-			case c := <-ch:
-				if c == nil {
+			case tr := <-ch:
+				if tr == nil {
 					return nil, errors.New("upgrade waiter closed")
 				}
-				return c, nil
+				return tr, nil
 			}
 		}, unreg
 	}
@@ -738,7 +749,7 @@ func (u *upgradeState) openUpgradeEndpoint() (port int, waitFn func(ctx context.
 		return 0, nil, func() {}
 	}
 	port = ln.Addr().(*net.TCPAddr).Port
-	return port, func(ctx context.Context, waitTimeout time.Duration) (net.Conn, error) {
+	return port, func(ctx context.Context, waitTimeout time.Duration) (Transport, error) {
 		acceptCtx, cancel := context.WithTimeout(ctx, waitTimeout)
 		defer cancel()
 		go func() {
@@ -771,7 +782,7 @@ func (u *upgradeState) openUpgradeEndpoint() (port int, waitFn func(ctx context.
 			_ = c.Close()
 			return nil, wErr
 		}
-		return c, nil
+		return NewNetConnTransport(c, MediumWifiLAN), nil
 	}, func() { _ = ln.Close() }
 }
 

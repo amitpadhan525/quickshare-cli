@@ -4,9 +4,11 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
+	"github.com/amitpadhan525/quickshare-cli/internal/ble"
 	"github.com/amitpadhan525/quickshare-cli/internal/config"
 	"github.com/amitpadhan525/quickshare-cli/internal/discovery"
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
@@ -16,9 +18,16 @@ func runDiscover(ctx context.Context, args []string, appCfg config.Config) error
 	fs := flag.NewFlagSet("discover", flag.ContinueOnError)
 	defaultDur := time.Duration(appCfg.ScanTimeoutSeconds) * time.Second
 	timeout := fs.Duration("timeout", defaultDur, "How long to scan for devices")
-	beta := fs.Bool("beta", appCfg.BetaOfflineTransport, "[BETA] Also scan BLE 0xFEF3 advertisements")
+	bleFlag := fs.Bool("ble", appCfg.BetaOfflineTransport, "Scan BLE 0xFEF3 advertisements in addition to mDNS")
+	bleDebug := fs.Bool("ble-debug", false, "Log raw BLE 0xFEF3/0xFE2C advertisement bytes and GATT reads")
+	beta := fs.Bool("beta", appCfg.BetaOfflineTransport, "[BETA] Alias for --ble")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	useBLE := *bleFlag || *beta
+	if *bleDebug {
+		ble.SetDebugLogger(func(msg string) { fmt.Fprintf(os.Stderr, "  [BLE-DEBUG] %s\n", msg) })
+		defer ble.SetDebugLogger(nil)
 	}
 
 	selfID, err := protocol.GenerateEndpointID()
@@ -29,15 +38,15 @@ func runDiscover(ctx context.Context, args []string, appCfg config.Config) error
 	scanCtx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 
-	if *beta {
-		fmt.Printf("Scanning for Quick Share devices (%s, Wi-Fi + BLE [BETA])...\n", *timeout)
+	if useBLE {
+		fmt.Printf("Scanning for Quick Share devices (%s, Wi-Fi + BLE)...\n", *timeout)
 	} else {
 		fmt.Printf("Scanning for Quick Share devices (%s)...\n", *timeout)
 	}
 
 	var mu sync.Mutex
 	seen := make(map[string]discovery.Peer)
-	err = discovery.BrowseAll(scanCtx, selfID, *beta, func(p discovery.Peer) {
+	err = discovery.BrowseAll(scanCtx, selfID, useBLE, func(p discovery.Peer) {
 		mu.Lock()
 		defer mu.Unlock()
 		if existing, ok := seen[p.EndpointID]; ok {

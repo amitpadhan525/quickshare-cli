@@ -32,10 +32,17 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	port := fs.Int("port", appCfg.Port, "TCP port to listen on (0 = automatic)")
 	autoAccept := fs.Bool("auto-accept", appCfg.AutoAccept, "Automatically accept incoming transfers without prompting")
 	once := fs.Bool("once", false, "Exit after completing one transfer")
-	beta := fs.Bool("beta", appCfg.BetaOfflineTransport, "[BETA] Enable Bluetooth RFCOMM + Wi-Fi upgrade receiver")
+	bleFlag := fs.Bool("ble", appCfg.BetaOfflineTransport, "Enable BlueZ BLE/BT offline discovery, handshake, and Wi-Fi upgrades")
+	bleDebug := fs.Bool("ble-debug", false, "Log raw BLE 0xFEF3/0xFE2C advertisement bytes and GATT reads")
+	beta := fs.Bool("beta", appCfg.BetaOfflineTransport, "[BETA] Enable Bluetooth/BLE + Wi-Fi upgrade receiver")
 	verbose := fs.Bool("verbose", appCfg.Verbose, "Log incoming connection attempts")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	useBLE := *bleFlag || *beta
+	if *bleDebug {
+		ble.SetDebugLogger(func(msg string) { fmt.Fprintf(os.Stderr, "  [BLE-DEBUG] %s\n", msg) })
+		defer ble.SetDebugLogger(nil)
 	}
 
 	resolvedDir := config.ExpandHome(*outDir)
@@ -73,7 +80,7 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 		Visible:    true,
 	}
 
-	connCh := make(chan net.Conn, 8)
+	connCh := make(chan session.Transport, 8)
 	rxCtx, rxCancel := context.WithCancel(ctx)
 	defer rxCancel()
 
@@ -82,23 +89,27 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	var blePSM uint16
 	var stopL2CAP, stopBT func()
 	var l2capErr, btErr error
-	pushConn := func(c net.Conn) {
+	pushTransport := func(tr session.Transport) {
 		select {
-		case connCh <- c:
+		case connCh <- tr:
 		case <-rxCtx.Done():
-			_ = c.Close()
+			_ = tr.Close()
 		}
 	}
-	if *beta {
+	if useBLE {
 		blePSM, stopL2CAP, l2capErr = bt.ListenBLEL2CAP(rxCtx, [6]byte{}, func() []byte {
 			advMu.RLock()
 			defer advMu.RUnlock()
 			return advSlot0
-		}, pushConn)
+		}, func(c net.Conn) {
+			pushTransport(session.NewNetConnTransport(c, session.MediumBLEL2CAP))
+		})
 		if stopL2CAP != nil {
 			defer stopL2CAP()
 		}
-		stopBT, btErr = bt.ListenRFCOMM(rxCtx, bt.NearbySharingUUID(), pushConn)
+		stopBT, btErr = bt.ListenRFCOMM(rxCtx, bt.NearbySharingUUID(), func(c net.Conn) {
+			pushTransport(session.NewNetConnTransport(c, session.MediumBluetoothRFCOMM))
+		})
 		if stopBT != nil {
 			defer stopBT()
 		}
@@ -110,8 +121,10 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 		PSM:          blePSM,
 		IncludeBTMAC: false,
 	}
-	if *beta {
-		bleOpts.OnWeaveConn = pushConn
+	if useBLE {
+		bleOpts.OnWeaveConn = func(c net.Conn) {
+			pushTransport(session.NewNetConnTransport(c, session.MediumBLEWeave))
+		}
 	}
 	adv, err := discovery.AdvertiseWithOptions(endpointID, epInfo, listenPort, bleOpts)
 	if err != nil {
@@ -133,7 +146,7 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	fmt.Printf("  Endpoint ID : %s\n", endpointID)
 	fmt.Printf("  Listening   : TCP port %d (mDNS %s)\n", listenPort, protocol.ServiceType)
 	if bleActive, bleErr := adv.BLEReceiverStatus(); bleActive {
-		if *beta {
+		if useBLE {
 			fmt.Printf("  Bluetooth   : BLE 0xFEF3 + GATT Weave receiver active\n")
 		} else {
 			fmt.Printf("  Bluetooth   : BLE 0xFEF3 receiver wake-up active\n")
@@ -152,7 +165,7 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 	var activeWG sync.WaitGroup
 	defer activeWG.Wait()
 
-	if *beta {
+	if useBLE {
 		if l2capErr == nil && blePSM > 0 {
 			fmt.Printf("  Bluetooth   : [BETA] BLE L2CAP listener active on PSM #%d\n", blePSM)
 		} else if l2capErr != nil && *verbose {
@@ -185,7 +198,7 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 				if upgReg.routeClientIntroduction(c, rawFrame) {
 					return
 				}
-				wrapped := session.NewPrefixedFrameConn(c, rawFrame)
+				wrapped := session.NewPrefixedTransport(session.NewNetConnTransport(c, session.MediumWifiLAN), rawFrame)
 				select {
 				case connCh <- wrapped:
 				case <-rxCtx.Done():
@@ -195,17 +208,21 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 		}
 	}()
 
-	handle := func(c net.Conn) {
+	handle := func(tr session.Transport) {
+		netKind := "tcp"
+		if session.IsLowBandwidthMedium(tr.Medium()) {
+			netKind = "bluetooth"
+		}
 		if *verbose {
-			fmt.Printf("\n[%s] Incoming %s connection from %s\n", endpointID, c.RemoteAddr().Network(), c.RemoteAddr())
+			fmt.Printf("\n[%s] Incoming %s connection from %s\n", endpointID, netKind, tr.RemoteLabel())
 		} else {
-			fmt.Printf("\nIncoming connection from %s (%s), negotiating...\n", c.RemoteAddr(), c.RemoteAddr().Network())
+			fmt.Printf("\nIncoming connection from %s (%s), negotiating...\n", tr.RemoteLabel(), netKind)
 		}
 		var progressPrinted bool
-		err := session.HandleInbound(ctx, c, session.InboundCallbacks{
+		err := session.HandleInbound(ctx, tr, session.InboundCallbacks{
 			OutputDir:         resolvedDir,
 			LocalEndpointID:   endpointID,
-			AllowWifiUpgrade:  *beta,
+			AllowWifiUpgrade:  useBLE,
 			UpgradeListenPort: listenPort,
 			AcceptUpgradeConn: acceptUpgradeConn,
 			OnStatus: func(msg string) {
@@ -294,9 +311,9 @@ func runReceive(ctx context.Context, args []string, appCfg config.Config) error 
 				return nil
 			}
 			activeWG.Add(1)
-			go func(c net.Conn) {
+			go func(tr session.Transport) {
 				defer activeWG.Done()
-				handle(c)
+				handle(tr)
 			}(conn)
 		}
 	}
@@ -315,15 +332,15 @@ func isUFWActive() bool {
 
 type upgradeRegistry struct {
 	mu      sync.Mutex
-	waiters map[string]chan net.Conn
+	waiters map[string]chan session.Transport
 }
 
 func newUpgradeRegistry() *upgradeRegistry {
-	return &upgradeRegistry{waiters: make(map[string]chan net.Conn)}
+	return &upgradeRegistry{waiters: make(map[string]chan session.Transport)}
 }
 
-func (r *upgradeRegistry) acceptUpgradeConn(remoteID string) (<-chan net.Conn, func()) {
-	ch := make(chan net.Conn, 1)
+func (r *upgradeRegistry) acceptUpgradeConn(remoteID string) (<-chan session.Transport, func()) {
+	ch := make(chan session.Transport, 1)
 	r.mu.Lock()
 	r.waiters[remoteID] = ch
 	r.mu.Unlock()
@@ -369,10 +386,11 @@ func (r *upgradeRegistry) routeClientIntroduction(c net.Conn, rawFrame []byte) b
 		_ = c.Close()
 		return true
 	}
+	tr := session.NewNetConnTransport(c, session.MediumWifiLAN)
 	r.mu.Lock()
 	if cur := r.waiters[matchKey]; cur == ch {
 		select {
-		case ch <- c:
+		case ch <- tr:
 			c = nil
 		default:
 		}
@@ -386,7 +404,7 @@ func (r *upgradeRegistry) routeClientIntroduction(c net.Conn, rawFrame []byte) b
 
 // startUpgradeListener binds preferredPort (or ephemeral :0) and routes incoming
 // Nearby CLIENT_INTRODUCTION TCP connections for outbound BWU role switches.
-func startUpgradeListener(preferredPort int) (int, func(string) (<-chan net.Conn, func()), func()) {
+func startUpgradeListener(preferredPort int) (int, func(string) (<-chan session.Transport, func()), func()) {
 	var ln net.Listener
 	var err error
 	if preferredPort > 0 {

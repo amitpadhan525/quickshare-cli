@@ -82,15 +82,15 @@ func randomInt64() int64 {
 	return v
 }
 
-func localIPv4(conn net.Conn) []byte {
-	if conn == nil {
+func localIPv4(tr Transport) []byte {
+	if tr == nil {
 		return nil
 	}
-	tcpAddr, ok := conn.LocalAddr().(*net.TCPAddr)
-	if !ok || tcpAddr == nil || tcpAddr.IP == nil {
+	ip := tr.LocalIP()
+	if ip == nil {
 		return nil
 	}
-	ip4 := tcpAddr.IP.To4()
+	ip4 := ip.To4()
 	if ip4 == nil || ip4.IsLoopback() {
 		return nil
 	}
@@ -127,12 +127,12 @@ func readConnectionResponse(wc *wireConn) (*connections.OfflineFrame, error) {
 	}
 }
 
-// wireConn serializes writes over a net.Conn and switches cleanly to UKEY2 encryption and upgraded links.
+// wireConn serializes writes over a Transport and switches cleanly to UKEY2 encryption and upgraded links.
 type wireConn struct {
-	wconn                net.Conn
-	rconn                net.Conn
-	pendingConn          net.Conn
-	priorConn            net.Conn
+	wconn                Transport
+	rconn                Transport
+	pendingConn          Transport
+	priorConn            Transport
 	pauseCh              chan struct{}
 	sawRemoteLastWrite   bool
 	sentSafeToClose      bool
@@ -149,11 +149,11 @@ type wireConn struct {
 	closedCh             chan struct{}
 }
 
-func newWireConn(conn net.Conn) *wireConn {
-	isBT := conn != nil && conn.RemoteAddr() != nil && conn.RemoteAddr().Network() == "bluetooth"
+func newWireConn(tr Transport) *wireConn {
+	isBT := tr != nil && IsLowBandwidthMedium(tr.Medium())
 	return &wireConn{
-		wconn:            conn,
-		rconn:            conn,
+		wconn:            tr,
+		rconn:            tr,
 		initialBluetooth: isBT,
 		closedCh:         make(chan struct{}),
 	}
@@ -262,11 +262,11 @@ func (w *wireConn) writeOfflineFrameOnPrior(frame *connections.OfflineFrame) err
 // commitWriterUpgrade records newConn for the reader, sends LAST_WRITE_TO_PRIOR_CHANNEL
 // on the old socket, and pauses new writes on newConn until SAFE_TO_CLOSE_PRIOR_CHANNEL
 // drains the old socket (preventing UKEY2 sequence desynchronization).
-func (w *wireConn) commitWriterUpgrade(newConn net.Conn) error {
+func (w *wireConn) commitWriterUpgrade(newConn Transport) error {
 	return w.commitWriterUpgradeWithOptions(newConn, false)
 }
 
-func (w *wireConn) commitWriterUpgradeWithOptions(newConn net.Conn, disableEncryption bool) error {
+func (w *wireConn) commitWriterUpgradeWithOptions(newConn Transport, disableEncryption bool) error {
 	lastWrite := newBandwidthUpgradeEventFrame(connections.BandwidthUpgradeNegotiationFrame_LAST_WRITE_TO_PRIOR_CHANNEL)
 	safeFrame := newBandwidthUpgradeEventFrame(connections.BandwidthUpgradeNegotiationFrame_SAFE_TO_CLOSE_PRIOR_CHANNEL)
 
@@ -407,7 +407,7 @@ func (w *wireConn) completeReaderUpgrade() bool {
 	return true
 }
 
-func sendBestEffortPlaintextDisconnect(c net.Conn) {
+func sendBestEffortPlaintextDisconnect(c Transport) {
 	raw, err := proto.Marshal(newDisconnectionFrame(false, false))
 	if err != nil {
 		return
@@ -472,29 +472,6 @@ func (w *wireConn) readOfflineFrame() (*connections.OfflineFrame, error) {
 	}
 }
 
-// NewPrefixedFrameConn wraps conn so Reads return an already-read framed payload
-// ([4-byte BE length] + rawFrame) followed seamlessly by remaining bytes from conn.
-func NewPrefixedFrameConn(conn net.Conn, rawFrame []byte) net.Conn {
-	buf := make([]byte, 4+len(rawFrame))
-	binary.BigEndian.PutUint32(buf[:4], uint32(len(rawFrame)))
-	copy(buf[4:], rawFrame)
-	return &prefixedNetConn{Conn: conn, prefix: buf}
-}
-
-type prefixedNetConn struct {
-	net.Conn
-	prefix []byte
-}
-
-func (p *prefixedNetConn) Read(b []byte) (int, error) {
-	if len(p.prefix) > 0 {
-		n := copy(b, p.prefix)
-		p.prefix = p.prefix[n:]
-		return n, nil
-	}
-	return p.Conn.Read(b)
-}
-
 func (w *wireConn) sendBytesPayload(payloadID int64, data []byte) error {
 	if err := w.writeOfflineFrame(newPayloadTransferFrame(payloadID, connections.PayloadTransferFrame_PayloadHeader_BYTES, int64(len(data)), 0, 0, data)); err != nil {
 		return err
@@ -551,8 +528,8 @@ func (w *wireConn) sendDisconnection() {
 	w.writeMu.Lock()
 	wc := w.wconn
 	w.writeMu.Unlock()
-	if cw, ok := wc.(interface{ CloseWrite() error }); ok {
-		_ = cw.CloseWrite()
+	if wc != nil {
+		_ = wc.CloseWrite()
 	}
 }
 

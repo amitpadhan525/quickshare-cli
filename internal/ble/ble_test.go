@@ -157,3 +157,54 @@ func TestPSMHeaderAndExtraFieldsAndFastAdvBitmask(t *testing.T) {
 		t.Fatalf("unexpected fast parsed: %+v", fastParsed)
 	}
 }
+
+func TestParseReceiverServiceDataTable(t *testing.T) {
+	cases := []struct {
+		name    string
+		raw     []byte
+		wantErr bool
+		wantID  string
+	}{
+		{name: "empty", raw: nil, wantErr: true},
+		{name: "too_short", raw: []byte{0x48, 0xfc, 0x9f, 0x5e}, wantErr: true},
+		{name: "wrong_service_hash", raw: []byte{0x48, 0x01, 0x02, 0x03, 0, 0, 0, 5, 1, 2, 3, 4, 5}, wantErr: true},
+		{name: "truncated_inner_len", raw: []byte{0x48, 0xfc, 0x9f, 0x5e, 0, 0, 0, 99, 0x23, 0xfc, 0x9f, 0x5e}, wantErr: true},
+		{
+			name: "raw_pcp_inner_sample",
+			raw: func() []byte {
+				einfo, _ := (&protocol.EndpointInfo{Name: "Sample", DeviceType: protocol.DevicePhone, Visible: true}).Marshal()
+				b := []byte{protocol.PCP, 0xfc, 0x9f, 0x5e, 'R', 'A', 'W', '1', byte(len(einfo))}
+				b = append(b, einfo...)
+				return b
+			}(),
+			wantID: "RAW1",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseReceiverServiceData(tc.raw)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %+v", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			if got.EndpointID != tc.wantID {
+				t.Fatalf("EndpointID = %q, want %q", got.EndpointID, tc.wantID)
+			}
+		})
+	}
+}
+
+func TestSetDebugLogger(t *testing.T) {
+	var logs []string
+	SetDebugLogger(func(s string) { logs = append(logs, s) })
+	defer SetDebugLogger(nil)
+	debugLogf("test-%s-%d", "hex", 42)
+	if len(logs) != 1 || logs[0] != "test-hex-42" {
+		t.Fatalf("unexpected debug logs: %v", logs)
+	}
+}

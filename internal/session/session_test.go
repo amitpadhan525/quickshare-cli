@@ -66,7 +66,7 @@ func TestEndToEndMultiFileTransfer(t *testing.T) {
 
 	errCh := make(chan error, 2)
 	go func() {
-		errCh <- HandleInbound(ctx, serverConn, InboundCallbacks{
+		errCh <- HandleInbound(ctx, NewNetConnTransport(serverConn, MediumWifiLAN), InboundCallbacks{
 			OutputDir: dstDir,
 			OnConsent: func(ctx context.Context, offer IncomingOffer) (bool, error) {
 				pinMu.Lock()
@@ -84,7 +84,7 @@ func TestEndToEndMultiFileTransfer(t *testing.T) {
 	}()
 
 	go func() {
-		errCh <- SendOutbound(ctx, clientConn, OutboundRequest{
+		errCh <- SendOutbound(ctx, NewNetConnTransport(clientConn, MediumWifiLAN), OutboundRequest{
 			LocalEndpointID: "Ab12",
 			LocalName:       "SenderLaptop",
 			LocalDeviceType: protocol.DeviceLaptop,
@@ -137,7 +137,7 @@ func TestEndToEndTextAndURLTransfer(t *testing.T) {
 	errCh := make(chan error, 2)
 
 	go func() {
-		errCh <- HandleInbound(ctx, serverConn, InboundCallbacks{
+		errCh <- HandleInbound(ctx, NewNetConnTransport(serverConn, MediumWifiLAN), InboundCallbacks{
 			OutputDir: t.TempDir(),
 			OnConsent: func(ctx context.Context, offer IncomingOffer) (bool, error) {
 				return offer.IsText, nil
@@ -150,7 +150,7 @@ func TestEndToEndTextAndURLTransfer(t *testing.T) {
 	}()
 
 	go func() {
-		errCh <- SendOutbound(ctx, clientConn, OutboundRequest{
+		errCh <- SendOutbound(ctx, NewNetConnTransport(clientConn, MediumWifiLAN), OutboundRequest{
 			LocalEndpointID: "Xy99",
 			LocalName:       "Phone",
 			LocalDeviceType: protocol.DevicePhone,
@@ -185,7 +185,7 @@ func TestEndToEndRejectDeletesNoFiles(t *testing.T) {
 	clientErrCh := make(chan error, 1)
 
 	go func() {
-		serverErrCh <- HandleInbound(ctx, serverConn, InboundCallbacks{
+		serverErrCh <- HandleInbound(ctx, NewNetConnTransport(serverConn, MediumWifiLAN), InboundCallbacks{
 			OutputDir: dstDir,
 			OnConsent: func(ctx context.Context, offer IncomingOffer) (bool, error) {
 				return false, nil
@@ -193,7 +193,7 @@ func TestEndToEndRejectDeletesNoFiles(t *testing.T) {
 		})
 	}()
 	go func() {
-		clientErrCh <- SendOutbound(ctx, clientConn, OutboundRequest{
+		clientErrCh <- SendOutbound(ctx, NewNetConnTransport(clientConn, MediumWifiLAN), OutboundRequest{
 			LocalEndpointID: "Rj01",
 			LocalName:       "Sender",
 			LocalDeviceType: protocol.DeviceLaptop,
@@ -231,8 +231,8 @@ func TestReadConnectionResponseSkipsControlFrames(t *testing.T) {
 	defer serverConn.Close()
 	defer clientConn.Close()
 
-	wcServer := newWireConn(serverConn)
-	wcClient := newWireConn(clientConn)
+	wcServer := newWireConn(NewNetConnTransport(serverConn, MediumWifiLAN))
+	wcClient := newWireConn(NewNetConnTransport(clientConn, MediumWifiLAN))
 
 	ver := connections.OfflineFrame_V1
 	bwuType := connections.V1Frame_BANDWIDTH_UPGRADE_NEGOTIATION
@@ -281,10 +281,10 @@ func TestEndToEndDuplicateFilenameBatch(t *testing.T) {
 
 	errCh := make(chan error, 2)
 	go func() {
-		errCh <- HandleInbound(ctx, serverConn, InboundCallbacks{OutputDir: dstDir})
+		errCh <- HandleInbound(ctx, NewNetConnTransport(serverConn, MediumWifiLAN), InboundCallbacks{OutputDir: dstDir})
 	}()
 	go func() {
-		errCh <- SendOutbound(ctx, clientConn, OutboundRequest{
+		errCh <- SendOutbound(ctx, NewNetConnTransport(clientConn, MediumWifiLAN), OutboundRequest{
 			LocalEndpointID: "Dp01",
 			LocalName:       "Sender",
 			LocalDeviceType: protocol.DeviceLaptop,
@@ -338,7 +338,7 @@ func TestEndToEndBandwidthUpgradeWifiLan(t *testing.T) {
 	// or test wireConn upgrade + full SendOutbound/HandleInbound with WIFI_LAN upgrade.
 	errCh := make(chan error, 2)
 	go func() {
-		errCh <- HandleInbound(ctx, priorServer, InboundCallbacks{
+		errCh <- HandleInbound(ctx, NewNetConnTransport(priorServer, MediumWifiLAN), InboundCallbacks{
 			OutputDir:        dstDir,
 			LocalEndpointID:  "Rx01",
 			AllowWifiUpgrade: false, // we inject explicit 127.0.0.1 upgrade below via outbound
@@ -348,7 +348,7 @@ func TestEndToEndBandwidthUpgradeWifiLan(t *testing.T) {
 	// Verify acceptUpgradePath -> commitWriterUpgrade -> completeReaderUpgrade over wireConn directly
 	// and also verify SendOutbound with AllowWifiUpgrade=true against HandleInbound.
 	go func() {
-		errCh <- SendOutbound(ctx, priorClient, OutboundRequest{
+		errCh <- SendOutbound(ctx, NewNetConnTransport(priorClient, MediumWifiLAN), OutboundRequest{
 			LocalEndpointID:  "Tx01",
 			LocalName:        "SenderBT",
 			LocalDeviceType:  protocol.DeviceLaptop,
@@ -373,8 +373,8 @@ func TestEndToEndBandwidthUpgradeWifiLan(t *testing.T) {
 
 	// Now test live socket swap via acceptUpgradePath + offerLocalWifiLanUpgrade mechanics on loopback TCP.
 	sConn, cConn := net.Pipe()
-	wcS := newWireConn(sConn)
-	wcC := newWireConn(cConn)
+	wcS := newWireConn(NewNetConnTransport(sConn, MediumWifiLAN))
+	wcC := newWireConn(NewNetConnTransport(cConn, MediumWifiLAN))
 	defer wcS.close()
 	defer wcC.close()
 
@@ -434,7 +434,7 @@ func TestEndToEndBandwidthUpgradeWifiLan(t *testing.T) {
 	// Server commits writer upgrade and client reads LAST_WRITE_TO_PRIOR_CHANNEL concurrently (net.Pipe is unbuffered).
 	srvCommitErr := make(chan error, 1)
 	go func() {
-		srvCommitErr <- wcS.commitWriterUpgrade(newSrvConn)
+		srvCommitErr <- wcS.commitWriterUpgrade(NewNetConnTransport(newSrvConn, MediumWifiLAN))
 	}()
 	srvLast, err := wcC.readOfflineFrame()
 	if err != nil {
@@ -493,14 +493,14 @@ func TestEndToEndBandwidthUpgradeWifiLan(t *testing.T) {
 		t.Fatalf("expected KEEP_ALIVE on upgraded socket, got %v", kaFrame.GetV1().GetType())
 	}
 
-	// Test NewPrefixedFrameConn preserves pre-read frame bytes followed by remainder.
+	// Test NewPrefixedTransport preserves pre-read frame bytes followed by remainder.
 	p1, p2 := net.Pipe()
 	defer p1.Close()
 	defer p2.Close()
 	go func() {
 		_ = protocol.WriteFrame(p1, []byte("second"))
 	}()
-	pref := NewPrefixedFrameConn(p2, []byte("first"))
+	pref := NewPrefixedTransport(NewNetConnTransport(p2, MediumWifiLAN), []byte("first"))
 	got1, err := protocol.ReadFrame(pref)
 	if err != nil || string(got1) != "first" {
 		t.Fatalf("prefixed first frame = (%q, %v), want %q", got1, err, "first")
@@ -607,8 +607,8 @@ func TestDisableEncryptionOnPriorAndUpgradedChannel(t *testing.T) {
 	defer priorS.Close()
 	defer priorC.Close()
 
-	wcS := newWireConn(priorS)
-	wcC := newWireConn(mockBTConn{Conn: priorC})
+	wcS := newWireConn(NewNetConnTransport(priorS, MediumWifiLAN))
+	wcC := newWireConn(NewNetConnTransport(mockBTConn{Conn: priorC}, MediumUnknown))
 	defer wcS.close()
 	defer wcC.close()
 
@@ -681,7 +681,7 @@ func TestDisableEncryptionOnPriorAndUpgradedChannel(t *testing.T) {
 		f, _ := wcS.readOfflineFrame()
 		lastCh <- f
 	}()
-	if err := wcC.commitWriterUpgradeWithOptions(upgC, true); err != nil {
+	if err := wcC.commitWriterUpgradeWithOptions(NewNetConnTransport(upgC, MediumWifiHotspot), true); err != nil {
 		t.Fatalf("commitWriterUpgradeWithOptions: %v", err)
 	}
 	lastF := <-lastCh
@@ -770,7 +770,7 @@ func TestSendOutboundBluetoothChunkLimitAndMetadata(t *testing.T) {
 
 	go func() {
 		defer close(recvDone)
-		wc := newWireConn(srvConn)
+		wc := newWireConn(NewNetConnTransport(srvConn, MediumUnknown))
 		defer wc.close()
 
 		reqF, err := wc.readOfflineFrame()
@@ -899,7 +899,7 @@ func TestSendOutboundBluetoothChunkLimitAndMetadata(t *testing.T) {
 		_ = wc.sendDisconnectionFrame(false, false)
 	}()
 
-	err := SendOutbound(ctx, cliConn, OutboundRequest{
+	err := SendOutbound(ctx, NewNetConnTransport(cliConn, MediumUnknown), OutboundRequest{
 		LocalEndpointID:  "SND1",
 		LocalName:        "Sender",
 		LocalDeviceType:  protocol.DeviceLaptop,
@@ -920,3 +920,67 @@ func TestSendOutboundBluetoothChunkLimitAndMetadata(t *testing.T) {
 		t.Fatalf("did not expect Wi-Fi GO capability when AllowWifiUpgrade=false")
 	}
 }
+
+type closeWriteRecorderConn struct {
+	net.Conn
+	called bool
+}
+
+func (c *closeWriteRecorderConn) CloseWrite() error {
+	c.called = true
+	return nil
+}
+
+func TestNetConnTransportAdapterAndCloseWrite(t *testing.T) {
+	if tr := NewNetConnTransport(nil, MediumUnknown); tr != nil {
+		t.Fatalf("expected nil Transport for nil net.Conn, got %v", tr)
+	}
+
+	p1, p2 := net.Pipe()
+	defer p1.Close()
+	defer p2.Close()
+
+	// Bluetooth connection without CloseWrite(): CloseWrite() must be a safe no-op returning nil,
+	// and MediumUnknown should infer the low-bandwidth medium cleanly at the adapter boundary.
+	btTests := []struct {
+		remote string
+		want   Medium
+	}{
+		{"AA:BB:CC:DD:EE:FF#3", MediumBluetoothRFCOMM},
+		{"AA:BB:CC:DD:EE:FF#l2cap-128", MediumBLEL2CAP},
+		{"ble-weave#1", MediumBLEWeave},
+	}
+	for _, tc := range btTests {
+		tr := NewNetConnTransport(&customAddrConn{Conn: p1, remote: mockBTAddr(tc.remote)}, MediumUnknown)
+		if tr.Medium() != tc.want {
+			t.Fatalf("inferred Medium(%q) = %v, want %v", tc.remote, tr.Medium(), tc.want)
+		}
+		if !IsLowBandwidthMedium(tr.Medium()) {
+			t.Fatalf("expected IsLowBandwidthMedium(%v) = true", tr.Medium())
+		}
+		if err := tr.CloseWrite(); err != nil {
+			t.Fatalf("CloseWrite() on non-half-close transport returned error: %v", err)
+		}
+		if tr.LocalIP() != nil {
+			t.Fatalf("expected nil LocalIP on non-TCP conn, got %v", tr.LocalIP())
+		}
+	}
+
+	// TCP-style connection implementing CloseWrite(): delegates cleanly.
+	cwConn := &closeWriteRecorderConn{Conn: p2}
+	trCW := NewNetConnTransport(cwConn, MediumWifiLAN)
+	if IsLowBandwidthMedium(trCW.Medium()) {
+		t.Fatalf("expected IsLowBandwidthMedium(MediumWifiLAN) = false")
+	}
+	if err := trCW.CloseWrite(); err != nil || !cwConn.called {
+		t.Fatalf("expected CloseWrite() delegation, called=%v err=%v", cwConn.called, err)
+	}
+}
+
+type customAddrConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c *customAddrConn) LocalAddr() net.Addr  { return mockBTAddr("00:00:00:00:00:01") }
+func (c *customAddrConn) RemoteAddr() net.Addr { return c.remote }

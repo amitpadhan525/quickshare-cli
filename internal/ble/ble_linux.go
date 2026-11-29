@@ -4,6 +4,7 @@ package ble
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -78,8 +79,10 @@ func StartFastInit(ctx context.Context) (func(), error) {
 
 	id := advSeq.Add(1)
 	advPath := dbus.ObjectPath(fmt.Sprintf("/com/quickshare/fastinit/%d", id))
+	fastPayload := FastInitPayload()
+	debugLogf("TX 0xFE2C FastInit (%dB): %s", len(fastPayload), hex.EncodeToString(fastPayload))
 	svcData := map[string]dbus.Variant{
-		FastInitUUID: dbus.MakeVariant(FastInitPayload()),
+		FastInitUUID: dbus.MakeVariant(fastPayload),
 	}
 
 	// Omit ServiceUUIDs so Flags (3B) + ServiceData (28B) stays at 31 bytes (legacy BLE ADV),
@@ -257,6 +260,7 @@ func StartReceiverAdvertWithOptions(ctx context.Context, endpointID string, info
 		}
 		extRegistered := false
 		if maxLen == 0 || int(maxLen) >= len(fullSD)+5 {
+			debugLogf("TX 0xFEF3 full Slot-0 (%dB): %s", len(fullSD), hex.EncodeToString(fullSD))
 			if err := registerOne("ext", advType, fullSD, true); err == nil {
 				extRegistered = true
 			} else if err := registerOne("ext", advType, fullSD, false); err == nil {
@@ -264,6 +268,7 @@ func StartReceiverAdvertWithOptions(ctx context.Context, endpointID string, info
 			}
 		}
 		hdrSD := ReceiverHeaderWithPSM(fullSD, extRegistered, opts.PSM)
+		debugLogf("TX 0xFEF3 hdr (ext=%v psm=%d %dB): %s", extRegistered, opts.PSM, len(hdrSD), hex.EncodeToString(hdrSD))
 		if err := registerOne("hdr", advType, hdrSD, true); err != nil {
 			if err2 := registerOne("hdr", advType, hdrSD, false); err2 != nil && len(paths) == 0 {
 				return nil, fmt.Errorf("register 0xFEF3 BLE receiver advertisement: %w", err2)
@@ -499,6 +504,7 @@ func ScanPeers(ctx context.Context, selfEndpointID string, onPeer func(ScannedPe
 		if !ok || len(raw) == 0 {
 			return
 		}
+		debugLogf("RX 0xFEF3 addr=%s (%s live=%v %dB): %s", addrStr, addrType, live, len(raw), hex.EncodeToString(raw))
 		sigKey := fmt.Sprintf("%x", raw)
 		emitKey := sigKey + "|cached"
 		if live {
@@ -801,6 +807,7 @@ func readSlot0OverGATT(parentCtx context.Context, conn *dbus.Conn, devPath dbus.
 		if err := conn.Object(bluezService, p).CallWithContext(ctx, bluezGattChrIface+".ReadValue", 0, map[string]dbus.Variant{}).Store(&out); err != nil {
 			return nil, pubMAC, err
 		}
+		debugLogf("RX GATT Slot-0 %s (%dB): %s", devPath, len(out), hex.EncodeToString(out))
 		return out, pubMAC, nil
 	}
 	return nil, pubMAC, errors.New("Slot-0 GATT characteristic not found")

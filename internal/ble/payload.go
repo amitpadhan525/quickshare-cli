@@ -8,9 +8,32 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"sync"
 
 	"github.com/amitpadhan525/quickshare-cli/internal/protocol"
 )
+
+var (
+	debugMu sync.RWMutex
+	debugFn func(string)
+)
+
+// SetDebugLogger registers (or clears with nil) a callback receiving raw BLE
+// advertisement bytes and GATT packet traces.
+func SetDebugLogger(fn func(string)) {
+	debugMu.Lock()
+	debugFn = fn
+	debugMu.Unlock()
+}
+
+func debugLogf(format string, args ...any) {
+	debugMu.RLock()
+	fn := debugFn
+	debugMu.RUnlock()
+	if fn != nil {
+		fn(fmt.Sprintf(format, args...))
+	}
+}
 
 const (
 	// FastInitUUID is the Google/Samsung Nearby FastInit BLE service UUID (0xFE2C).

@@ -117,13 +117,7 @@ func activeWifiConnection(ctx context.Context) (uuid string, dev string) {
 	if err != nil {
 		return "", ""
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		parts := strings.Split(strings.TrimSpace(line), ":")
-		if len(parts) >= 3 && (parts[1] == "802-11-wireless" || parts[1] == "wifi") {
-			return parts[0], parts[2]
-		}
-	}
-	return "", ""
+	return parseActiveWifiOutput(string(out))
 }
 
 func firstWifiDevice(ctx context.Context) string {
@@ -131,13 +125,7 @@ func firstWifiDevice(ctx context.Context) string {
 	if err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		parts := strings.Split(strings.TrimSpace(line), ":")
-		if len(parts) >= 2 && parts[1] == "wifi" && parts[0] != "" {
-			return parts[0]
-		}
-	}
-	return ""
+	return parseFirstWifiDeviceOutput(string(out))
 }
 
 func hasWifiPropertyYes(prop string) bool {
@@ -209,19 +197,7 @@ func interfaceIPv4(ctx context.Context, dev string) string {
 	if err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		line = strings.TrimSpace(line)
-		val := strings.TrimPrefix(line, "IP4.ADDRESS[1]:")
-		val = strings.TrimPrefix(val, "IP4.ADDRESS:")
-		if idx := strings.Index(val, "/"); idx > 0 {
-			val = val[:idx]
-		}
-		val = strings.TrimSpace(val)
-		if ip := net.ParseIP(val); ip != nil && ip.To4() != nil && !ip.IsLoopback() {
-			return ip.String()
-		}
-	}
-	return ""
+	return parseNMFieldIPv4(string(out))
 }
 
 // StartHotspot brings up a temporary WPA2 SoftAP hotspot via NetworkManager and returns its gateway IP,
@@ -302,19 +278,7 @@ func StartHotspot(ctx context.Context, ssid, password string) (gateway string, i
 func Frequency(ifaceName string) int32 {
 	if ifaceName != "" {
 		if out, err := exec.Command("iw", "dev", ifaceName, "info").Output(); err == nil {
-			for _, line := range strings.Split(string(out), "\n") {
-				line = strings.TrimSpace(line)
-				if !strings.HasPrefix(line, "channel ") {
-					continue
-				}
-				if l := strings.IndexByte(line, '('); l >= 0 {
-					if r := strings.Index(line[l:], " MHz"); r > 1 {
-						if mhz, err := strconv.Atoi(strings.TrimSpace(line[l+1 : l+r])); err == nil && mhz > 0 {
-							return int32(mhz)
-						}
-					}
-				}
-			}
+			return parseIwFrequencyMHz(string(out))
 		}
 	}
 	return 2437

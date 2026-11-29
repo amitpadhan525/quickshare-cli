@@ -22,13 +22,15 @@ mkdir -p \
   "$PKG_DIR/usr/share/doc/quickshare-cli" \
   "$PKG_DIR/usr/share/licenses/quickshare-cli" \
   "$PKG_DIR/usr/share/applications" \
-  "$PKG_DIR/usr/share/icons/hicolor/scalable/apps"
+  "$PKG_DIR/usr/share/icons/hicolor/scalable/apps" \
+  "$PKG_DIR/usr/lib/systemd/user"
 
 install -m 0755 "$BIN_PATH" "$PKG_DIR/usr/bin/quickshare"
 install -m 0644 "$ROOT_DIR/README.md" "$PKG_DIR/usr/share/doc/quickshare-cli/README.md"
 install -m 0644 "$ROOT_DIR/LICENSE" "$PKG_DIR/usr/share/licenses/quickshare-cli/LICENSE"
 install -m 0644 "$ROOT_DIR/packaging/quickshare-cli.desktop" "$PKG_DIR/usr/share/applications/quickshare-cli.desktop"
 install -m 0644 "$ROOT_DIR/packaging/quickshare-cli.svg" "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/quickshare-cli.svg"
+install -m 0644 "$ROOT_DIR/packaging/systemd/quickshare.service" "$PKG_DIR/usr/lib/systemd/user/quickshare.service"
 
 INSTALLED_KB="$(du -sk "$PKG_DIR/usr" | awk '{print $1}')"
 

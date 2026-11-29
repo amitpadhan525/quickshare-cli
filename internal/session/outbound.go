@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"time"
@@ -31,7 +30,7 @@ type OutboundRequest struct {
 	QRPairing         *qr.PairingSession
 	AllowWifiUpgrade  bool
 	UpgradeListenPort int
-	AcceptUpgradeConn func(remoteEndpointID string) (<-chan net.Conn, func())
+	AcceptUpgradeConn func(remoteEndpointID string) (<-chan Transport, func())
 	OnStatus          func(msg string)
 	OnPinReady        func(pinCode string)
 	OnAccepted        func()
@@ -48,9 +47,9 @@ type outgoingFile struct {
 	attachmentID int64
 }
 
-// SendOutbound executes a Quick Share client/sender session over conn.
-func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error {
-	wc := newWireConn(conn)
+// SendOutbound executes a Quick Share client/sender session over tr.
+func SendOutbound(ctx context.Context, tr Transport, req OutboundRequest) error {
+	wc := newWireConn(tr)
 	isText := req.Text != ""
 	upg := &upgradeState{
 		localID:         req.LocalEndpointID,
@@ -139,7 +138,7 @@ func SendOutbound(ctx context.Context, conn net.Conn, req OutboundRequest) error
 			connections.MediumMetadata_WIFI_DIRECT_WITH_PASSWORD,
 		}
 	}
-	if ip4 := localIPv4(conn); len(ip4) == 4 {
+	if ip4 := localIPv4(tr); len(ip4) == 4 {
 		medMeta.IpAddress = ip4
 	}
 	var mediums []connections.ConnectionRequestFrame_Medium

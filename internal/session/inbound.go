@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +32,7 @@ type InboundCallbacks struct {
 	LocalEndpointID   string
 	AllowWifiUpgrade  bool
 	UpgradeListenPort int
-	AcceptUpgradeConn func(remoteEndpointID string) (<-chan net.Conn, func())
+	AcceptUpgradeConn func(remoteEndpointID string) (<-chan Transport, func())
 	OnStatus          func(msg string)
 	OnConsent         func(ctx context.Context, offer IncomingOffer) (bool, error)
 	OnProgress        func(progress TransferProgress)
@@ -54,9 +53,9 @@ type readResult struct {
 	err   error
 }
 
-// HandleInbound runs a complete Quick Share server/receiver session on conn.
-func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) error {
-	wc := newWireConn(conn)
+// HandleInbound runs a complete Quick Share server/receiver session on tr.
+func HandleInbound(ctx context.Context, tr Transport, cb InboundCallbacks) error {
+	wc := newWireConn(tr)
 	upg := &upgradeState{
 		localID:         cb.LocalEndpointID,
 		allowWifiAP:     cb.AllowWifiUpgrade,
@@ -167,7 +166,7 @@ func HandleInbound(ctx context.Context, conn net.Conn, cb InboundCallbacks) erro
 	}()
 
 	// If initial connection came over Bluetooth, offer the fastest reachable Wi-Fi upgrade (LAN or Hotspot).
-	if cb.AllowWifiUpgrade && conn.RemoteAddr() != nil && conn.RemoteAddr().Network() == "bluetooth" {
+	if cb.AllowWifiUpgrade && wc.isLowBandwidth() {
 		upg.setPeerContext(creq.GetEndpointId(), creq.GetMediums(), creq.GetMediumMetadata())
 		upg.startBestWifiUpgrade(ctx, wc)
 	}
