@@ -254,12 +254,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
         } else if lan_plausible && self.post_accept_lan_tries == 0 {
             self.post_accept_lan_tries += 1;
             self.bwu_try_hotspot = false;
-            self.bwu_retry_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
-            info!("BWU: one more WIFI_LAN offer in 2s, then the hotspot");
+            self.bwu_retry_at = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+            info!("BWU: one quick WIFI_LAN check in 1s, then hotspot");
         } else {
             self.bwu_try_hotspot = true;
-            self.bwu_retry_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
-            info!("BWU: falling back to the hotspot path in 2s");
+            self.bwu_retry_at = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+            info!("BWU: falling back to the hotspot path in 1s");
         }
     }
 
@@ -357,20 +357,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
         }
     }
 
-    /// Read one encrypted frame from the current channel and return the decrypted
-    /// OfflineFrame (advancing client_seq). Used to drain the BLE channel during a
-    /// bandwidth upgrade without dispatching to the payload state machine.
-    async fn read_encrypted_offline_frame(&mut self) -> Result<OfflineFrame, anyhow::Error> {
+    async fn read_raw_frame<R: AsyncRead + Unpin>(
+        stream: &mut R,
+    ) -> Result<Vec<u8>, anyhow::Error> {
         let mut len_buf = [0u8; 4];
-        stream_read_exact(&mut self.socket, &mut len_buf).await?;
+        stream_read_exact(stream, &mut len_buf).await?;
         let msg_len = u32::from_be_bytes(len_buf) as usize;
         if msg_len == 0 || msg_len > SANE_FRAME_LENGTH as usize {
             return Err(anyhow!("bad frame length {msg_len}"));
         }
         let mut data = vec![0u8; msg_len];
-        stream_read_exact(&mut self.socket, &mut data).await?;
+        stream_read_exact(stream, &mut data).await?;
+        Ok(data)
+    }
 
-        let smsg = SecureMessage::decode(&*data)?;
+    async fn decrypt_offline_frame(&mut self, data: &[u8]) -> Result<OfflineFrame, anyhow::Error> {
+        let smsg = SecureMessage::decode(data)?;
         let mut hmac = HmacSha256::new_from_slice(self.state.recv_hmac_key.as_ref().unwrap())?;
         hmac.update(&smsg.header_and_body);
         if hmac.verify_slice(&smsg.signature).is_err() {
@@ -394,55 +396,78 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
         Ok(OfflineFrame::decode(d2d_msg.message())?)
     }
 
+    /// Read one encrypted frame from the current channel and return the decrypted
+    /// OfflineFrame (advancing client_seq). Used to drain the BLE channel during a
+    /// bandwidth upgrade without dispatching to the payload state machine.
+    async fn read_encrypted_offline_frame(&mut self) -> Result<OfflineFrame, anyhow::Error> {
+        let data = Self::read_raw_frame(&mut self.socket).await?;
+        self.decrypt_offline_frame(&data).await
+    }
+
+    async fn handle_channel_msg(&mut self, channel_msg: ChannelMessage) -> Result<(), anyhow::Error> {
+        if channel_msg.id != self.state.id {
+            return Ok(());
+        }
+
+        if let channel::Message::Lib { action } = &channel_msg.msg {
+            debug!("inbound: got: {:?}", channel_msg);
+            match action {
+                TransferAction::ConsentAccept => {
+                    self.accept_transfer().await?;
+                }
+                TransferAction::ConsentDecline => {
+                    self.update_state(
+                        |e| {
+                            e.state = TransferState::Rejected;
+                        },
+                        true,
+                    )
+                    .await;
+
+                    self.reject_transfer(Some(
+                        sharing_nearby::connection_response_frame::Status::Reject,
+                    ))
+                    .await?;
+                    return Err(anyhow!(crate::errors::AppError::NotAnError));
+                }
+                TransferAction::TransferCancel => {
+                    self.update_state(
+                        |e| {
+                            e.state = TransferState::Cancelled;
+                        },
+                        true,
+                    )
+                    .await;
+                    self.disconnection().await?;
+                    return Err(anyhow!(crate::errors::AppError::NotAnError));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn handle(&mut self) -> Result<(), anyhow::Error> {
         // Buffer for the 4-byte length
         let mut length_buf = [0u8; 4];
+        let bwu_retry_at = self.bwu_retry_at;
 
         tokio::select! {
             i = self.receiver.recv() => {
                 match i {
-                    Ok(channel_msg) => {
-                        if channel_msg.id != self.state.id {
-                            return Ok(());
-                        }
-
-                        if let channel::Message::Lib { action } = &channel_msg.msg {
-                            debug!("inbound: got: {:?}", channel_msg);
-                            match action {
-                                TransferAction::ConsentAccept => {
-                                    self.accept_transfer().await?;
-                                },
-                                TransferAction::ConsentDecline => {
-                                    self.update_state(
-                                        |e| {
-                                            e.state = TransferState::Rejected;
-                                        },
-                                        true,
-                                    ).await;
-
-                                    self.reject_transfer(Some(
-                                        sharing_nearby::connection_response_frame::Status::Reject
-                                    )).await?;
-                                    return Err(anyhow!(crate::errors::AppError::NotAnError));
-                                },
-                                TransferAction::TransferCancel => {
-                                    self.update_state(
-                                        |e| {
-                                            e.state = TransferState::Cancelled;
-                                        },
-                                        true,
-                                    ).await;
-                                    self.disconnection().await?;
-                                    return Err(anyhow!(crate::errors::AppError::NotAnError));
-                                },
-                            }
-                        }
-
-                    }
+                    Ok(channel_msg) => self.handle_channel_msg(channel_msg).await?,
                     Err(e) => {
                         error!("inbound: channel error: {}", e);
                     }
                 }
+            },
+            _ = async {
+                match bwu_retry_at {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                // Return cleanly so the session loop runs due BWU retries even if the peer is quiet.
+                return Ok(());
             },
             h = stream_read_exact(&mut self.socket, &mut length_buf) => {
                 h?;
@@ -1981,13 +2006,23 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         self.send_upgrade_path_available(port).await?;
 
         // Wait for the phone to connect over TCP -- while KEEPING the BLE
-        // channel read: a phone whose Wi-Fi is still down reports
-        // UPGRADE_FAILURE over BLE and then waits for the session to carry
-        // on. Blocking deaf in accept() here stalled exactly those transfers
-        // to death. Generous deadline: rejoining Wi-Fi can take beyond 15s.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        // channel read AND watching user consent/cancel: a phone on another
+        // network or with Wi-Fi off reports UPGRADE_FAILURE or ignores it, so
+        // cap the LAN wait tightly (8s first offer, 5s post-accept) instead of
+        // blocking consent or stalling for 30s+ per attempt.
+        let lan_wait = if self.post_accept_lan_tries > 0 {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_secs(8)
+        };
+        let deadline = tokio::time::Instant::now() + lan_wait;
         let mut tcp = loop {
             tokio::select! {
+                i = self.receiver.recv() => {
+                    if let Ok(channel_msg) = i {
+                        self.handle_channel_msg(channel_msg).await?;
+                    }
+                }
                 accepted = listener.accept() => match accepted {
                     Ok((s, peer)) => {
                         info!("BWU: phone connected over TCP from {peer}");
@@ -1995,12 +2030,15 @@ impl InboundRequest<crate::hdl::MigratableStream> {
                     }
                     Err(e) => {
                         warn!("BWU: TCP accept failed ({e}); staying on BLE");
+                        if self.state.state == TransferState::ReceivingFiles {
+                            self.post_accept_lan_tries = self.post_accept_lan_tries.max(1);
+                        }
                         self.bwu_failure_fallback();
                         return Ok(());
                     }
                 },
-                frame = self.read_encrypted_offline_frame() => {
-                    let offline = frame?;
+                frame = Self::read_raw_frame(&mut self.socket) => {
+                    let offline = self.decrypt_offline_frame(&frame?).await?;
                     let is_upgrade_failure = offline
                         .v1
                         .as_ref()
@@ -2013,17 +2051,23 @@ impl InboundRequest<crate::hdl::MigratableStream> {
                         .unwrap_or(false);
                     if is_upgrade_failure {
                         warn!("BWU: phone reported UPGRADE_FAILURE; continuing over BLE");
+                        if self.state.state == TransferState::ReceivingFiles {
+                            self.post_accept_lan_tries = self.post_accept_lan_tries.max(1);
+                        }
                         self.bwu_failure_fallback();
                         return Ok(());
                     }
                     // Keep the handshake moving (paired-key frames, keep-alives,
-                    // even the consent response arrive here).
+                    // introduction, etc.).
                     if let Err(e) = self.process_offline_frame(offline).await {
                         debug!("BWU wait: error processing frame: {e}");
                     }
                 }
                 _ = tokio::time::sleep_until(deadline) => {
                     warn!("BWU: no TCP upgrade within timeout; staying on BLE");
+                    if self.state.state == TransferState::ReceivingFiles {
+                        self.post_accept_lan_tries = self.post_accept_lan_tries.max(1);
+                    }
                     self.bwu_failure_fallback();
                     return Ok(());
                 }
@@ -2125,6 +2169,11 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
         let mut tcp = loop {
             tokio::select! {
+                i = self.receiver.recv() => {
+                    if let Ok(channel_msg) = i {
+                        self.handle_channel_msg(channel_msg).await?;
+                    }
+                }
                 accepted = listener.accept() => match accepted {
                     Ok((s, peer)) => {
                         info!("BWU: sender joined our hotspot and connected from {peer}");
@@ -2137,8 +2186,8 @@ impl InboundRequest<crate::hdl::MigratableStream> {
                         return Ok(());
                     }
                 },
-                frame = self.read_encrypted_offline_frame() => {
-                    let offline = frame?;
+                frame = Self::read_raw_frame(&mut self.socket) => {
+                    let offline = self.decrypt_offline_frame(&frame?).await?;
                     let is_upgrade_failure = offline
                         .v1
                         .as_ref()

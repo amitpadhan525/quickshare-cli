@@ -211,56 +211,100 @@ impl TcpServer {
         // Airtime for the scan/connect; also stops our own receiver scanner.
         let _suppressor = crate::hdl::BleScanSuppressor::new();
 
+        // Parse optional pre-discovered "MAC PSM #<psm>" / "MAC#<psm>" target to skip a redundant second scan.
+        let direct_target = parse_ble_direct_target(&si.addr);
+
+        // Wait briefly for any just-cancelled discovery session to finish stopping
+        // on BlueZ before opening an L2CAP CoC socket.
+        for _ in 0..20 {
+            if !adapter.is_discovering().await.unwrap_or(false) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
         // The phone rotates its LE address (and PSM) every few minutes, and a
         // scan can still surface the pre-rotation address from BlueZ's cache.
-        // A failed dial retries with a fresh scan. Addresses that already
-        // failed are deprioritized but NOT banned: a dial failure is usually
-        // transient (BlueZ mid-wind-down after the scan), not proof the
-        // address is dead -- the very same address often connects on the
-        // next, settled attempt.
+        // If we were just handed a fresh discovery address+PSM, try it directly
+        // first without triggering a second StartDiscovery/StopDiscovery churn;
+        // fall back to fresh scans only if direct dial fails.
         let mut tried: Vec<bluer::Address> = Vec::new();
         let mut connected = None;
         let mut last_err: Option<anyhow::Error> = None;
-        for round in 1..=3u8 {
-            if round > 1 {
-                // Give BlueZ time to wind the previous discovery/dial down --
-                // starting a new scan immediately fails with "operation
-                // already in progress".
-                tokio::time::sleep(Duration::from_secs(3)).await;
-            }
-            let targets = match scan_once(&adapter, Duration::from_secs(20), Some(&si.name)).await {
-                Ok(t) => t,
-                Err(e) => {
-                    warn!("{INNER_NAME}: scan round {round} failed ({e}); retrying");
-                    last_err = Some(e);
-                    continue;
-                }
+
+        if let Some((addr, psm)) = direct_target {
+            let addr_type = match adapter.device(addr) {
+                Ok(dev) => dev
+                    .address_type()
+                    .await
+                    .unwrap_or(bluer::AddressType::LeRandom),
+                Err(_) => bluer::AddressType::LeRandom,
             };
-            let (fresh, retry): (Vec<_>, Vec<_>) =
-                targets.into_iter().partition(|t| !tried.contains(&t.addr));
-            let Some(target) = fresh
-                .into_iter()
-                .next()
-                .or_else(|| retry.into_iter().next())
-            else {
-                last_err = Some(anyhow::anyhow!(
-                    "{} is no longer advertising over BLE",
-                    si.name
-                ));
-                continue;
+            let target = crate::hdl::BleTarget {
+                addr,
+                addr_type,
+                psm,
+                endpoint_id: [0u8; 4],
+                rdi: RemoteDeviceInfo {
+                    name: si.name.clone(),
+                    device_type: crate::DeviceType::Unknown,
+                },
             };
+            debug!("{INNER_NAME}: dialing pre-discovered BLE target {addr} ({addr_type}) psm {psm}");
             match dial(&adapter, &target).await {
                 Ok(stream) => {
                     connected = Some((stream, target.rdi));
-                    break;
                 }
                 Err(e) => {
-                    warn!(
-                        "{INNER_NAME}: dial {} failed on round {round} ({e}); re-scanning",
-                        target.addr
-                    );
-                    tried.push(target.addr);
+                    warn!("{INNER_NAME}: direct dial {addr} failed ({e}); falling back to scan");
+                    tried.push(addr);
                     last_err = Some(e);
+                }
+            }
+        }
+
+        if connected.is_none() {
+            for round in 1..=3u8 {
+                if round > 1 || !tried.is_empty() {
+                    // Give BlueZ time to wind the previous discovery/dial down --
+                    // starting a new scan immediately fails with "operation
+                    // already in progress".
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+                let targets = match scan_once(&adapter, Duration::from_secs(20), Some(&si.name)).await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        warn!("{INNER_NAME}: scan round {round} failed ({e}); retrying");
+                        last_err = Some(e);
+                        continue;
+                    }
+                };
+                let (fresh, retry): (Vec<_>, Vec<_>) =
+                    targets.into_iter().partition(|t| !tried.contains(&t.addr));
+                let Some(target) = fresh
+                    .into_iter()
+                    .next()
+                    .or_else(|| retry.into_iter().next())
+                else {
+                    last_err = Some(anyhow::anyhow!(
+                        "{} is no longer advertising over BLE",
+                        si.name
+                    ));
+                    continue;
+                };
+                match dial(&adapter, &target).await {
+                    Ok(stream) => {
+                        connected = Some((stream, target.rdi));
+                        break;
+                    }
+                    Err(e) => {
+                        warn!(
+                            "{INNER_NAME}: dial {} failed on round {round} ({e}); re-scanning",
+                            target.addr
+                        );
+                        tried.push(target.addr);
+                        last_err = Some(e);
+                    }
                 }
             }
         }
@@ -359,5 +403,46 @@ impl TcpServer {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(feature = "experimental", target_os = "linux"))]
+fn parse_ble_direct_target(spec: &str) -> Option<(bluer::Address, u16)> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return None;
+    }
+    let (addr_str, psm_str) = if let Some((a, p)) = spec.split_once(" PSM #") {
+        (a.trim(), p.trim())
+    } else if let Some((a, p)) = spec.split_once('#') {
+        (a.trim(), p.trim())
+    } else {
+        return None;
+    };
+    let addr: bluer::Address = addr_str.parse().ok()?;
+    let psm: u16 = psm_str.parse().ok()?;
+    if psm == 0 {
+        return None;
+    }
+    Some((addr, psm))
+}
+
+#[cfg(all(test, feature = "experimental", target_os = "linux"))]
+mod tests {
+    use super::parse_ble_direct_target;
+
+    #[test]
+    fn parses_ble_direct_target_formats() {
+        let (addr, psm) = parse_ble_direct_target("23:D1:81:CF:8D:C7 PSM #128").unwrap();
+        assert_eq!(addr.to_string(), "23:D1:81:CF:8D:C7");
+        assert_eq!(psm, 128);
+
+        let (addr2, psm2) = parse_ble_direct_target("23:D1:81:CF:8D:C7#129").unwrap();
+        assert_eq!(addr2.to_string(), "23:D1:81:CF:8D:C7");
+        assert_eq!(psm2, 129);
+
+        assert!(parse_ble_direct_target("").is_none());
+        assert!(parse_ble_direct_target("23:D1:81:CF:8D:C7 PSM #0").is_none());
+        assert!(parse_ble_direct_target("10.72.87.31:12345").is_none());
     }
 }

@@ -497,6 +497,10 @@ async fn collect_endpoints(
 }
 
 async fn run_discover(timeout_secs: u64, ble_only: bool, no_ble: bool) -> Result<()> {
+    unsafe {
+        std::env::set_var("PACKET_RECEIVER", "off");
+        std::env::set_var("PACKET_BLE_LISTENER", "off");
+    }
     if ble_only {
         unsafe { std::env::set_var("PACKET_PREFER_BLE", "on") };
     }
@@ -539,6 +543,10 @@ async fn run_send(
     send_meta: String,
     yes: bool,
 ) -> Result<()> {
+    unsafe {
+        std::env::set_var("PACKET_RECEIVER", "off");
+        std::env::set_var("PACKET_BLE_LISTENER", "off");
+    }
     if ble {
         unsafe { std::env::set_var("PACKET_PREFER_BLE", "on") };
     }
@@ -584,6 +592,7 @@ async fn run_send(
 
     // Stop discovery/0xFE2C advertising before dialing over BLE L2CAP or TCP.
     rqs.stop_discovery();
+    tokio::time::sleep(Duration::from_millis(350)).await;
 
     let candidates: Vec<EndpointInfo> = found.into_values().collect();
     if candidates.is_empty() {

@@ -413,6 +413,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                     // ourselves (the dynamic role switch it uses when there is
                     // no shared LAN — the Quick Share for Windows path).
                     medium_metadata,
+                    keep_alive_interval_millis: Some(10_000),
+                    keep_alive_timeout_millis: Some(30_000),
                     ..Default::default()
                 }),
                 ..Default::default()
