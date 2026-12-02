@@ -145,6 +145,8 @@ impl RQS {
 
         // MPSC for the TcpServer
         let send_channel = mpsc::channel(10);
+        #[cfg(all(feature = "experimental", target_os = "linux"))]
+        let bwu_router = crate::hdl::BwuRouter::new(binded_addr.port());
         // Start TcpServer in own "task"
         let mut server = TcpServer::new(
             endpoint_id[..4].try_into()?,
@@ -152,6 +154,8 @@ impl RQS {
             self.message_sender.clone(),
             send_channel.1,
         )?;
+        #[cfg(all(feature = "experimental", target_os = "linux"))]
+        server.set_bwu_router(bwu_router.clone());
         let ctk = ctoken.clone();
         tracker.spawn(async move { server.run(ctk).await });
 
@@ -238,10 +242,11 @@ impl RQS {
                         let l2cap_advert = advert.clone();
                         let l2cap_sender = self.message_sender.clone();
                         let l2cap_tcp_port = binded_addr.port();
+                        let l2cap_router = Some(bwu_router.clone());
                         let lctk = ctoken.clone();
                         tracker.spawn(async move {
                             server
-                                .run(l2cap_advert, l2cap_sender, l2cap_tcp_port, lctk)
+                                .run(l2cap_advert, l2cap_sender, l2cap_tcp_port, l2cap_router, lctk)
                                 .await;
                         });
                     }
@@ -252,6 +257,7 @@ impl RQS {
                     let gatt_advert = advert.clone();
                     let gatt_sender = self.message_sender.clone();
                     let gatt_tcp_port = binded_addr.port();
+                    let gatt_router = bwu_router.clone();
                     let gctk = ctoken.clone();
                     tracker.spawn(async move {
                         match crate::hdl::ReceiverGattServer::new(
@@ -261,7 +267,8 @@ impl RQS {
                         )
                         .await
                         {
-                            Ok(srv) => {
+                            Ok(mut srv) => {
+                                srv.set_bwu_router(gatt_router);
                                 if let Err(e) = srv.run(gctk).await {
                                     error!("ReceiverGattServer: {}", e);
                                 }

@@ -236,12 +236,60 @@ pub fn get_download_dir() -> PathBuf {
     Path::new("/").to_path_buf()
 }
 
+/// Returns `true` for virtual/container/tunnel interfaces that should never be
+/// advertised as a LAN endpoint or mistaken for an active Wi-Fi/Ethernet LAN.
+fn is_virtual_iface(name: &str) -> bool {
+    const PREFIXES: [&str; 13] = [
+        "lo",
+        "docker",
+        "br-",
+        "veth",
+        "virbr",
+        "tun",
+        "tap",
+        "wg",
+        "tailscale",
+        "zt",
+        "vmnet",
+        "vboxnet",
+        "podman",
+    ];
+    PREFIXES.iter().any(|p| name == *p || name.starts_with(p))
+}
+
+/// On Linux, checks sysfs to verify that a network interface actually has link
+/// carrier (e.g., `wlo1` connected to an AP has `carrier=1`; an idle bridge
+/// or disconnected NIC has `carrier=0` / `operstate=down`).
+#[cfg(target_os = "linux")]
+fn iface_has_carrier(name: &str) -> bool {
+    if let Ok(c) = std::fs::read_to_string(format!("/sys/class/net/{name}/carrier")) {
+        return c.trim() == "1";
+    }
+    if let Ok(s) = std::fs::read_to_string(format!("/sys/class/net/{name}/operstate")) {
+        return s.trim().eq_ignore_ascii_case("up");
+    }
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+fn iface_has_carrier(_name: &str) -> bool {
+    true
+}
+
+fn is_usable_lan_iface(ia: &get_if_addrs::Interface) -> bool {
+    !ia.is_loopback() && !is_virtual_iface(&ia.name) && iface_has_carrier(&ia.name)
+}
+
 /// First non-loopback IPv4 address of this host (used to advertise our Wi-Fi-LAN
-/// endpoint in a bandwidth-upgrade). Prefers private LAN ranges when several exist.
+/// endpoint in a bandwidth-upgrade). Ignores virtual/down interfaces (e.g.
+/// `docker0`, `br-*`) and prefers private LAN ranges when several exist.
 pub fn local_ipv4() -> Option<[u8; 4]> {
     let addrs = get_if_addrs().ok()?;
     let mut fallback: Option<[u8; 4]> = None;
     for ia in addrs {
+        if !is_usable_lan_iface(&ia) {
+            continue;
+        }
         if let std::net::IpAddr::V4(v4) = ia.ip() {
             if v4.is_loopback() || v4.is_link_local() {
                 continue;
@@ -255,7 +303,7 @@ pub fn local_ipv4() -> Option<[u8; 4]> {
     fallback
 }
 
-/// Whether `remote` falls inside the subnet of any of our non-loopback IPv4
+/// Whether `remote` falls inside the subnet of any of our usable, active IPv4
 /// interfaces — i.e. whether a peer at that address is reachable over the
 /// local network (used to pick the bandwidth-upgrade path).
 pub fn same_subnet(remote: [u8; 4]) -> bool {
@@ -264,6 +312,9 @@ pub fn same_subnet(remote: [u8; 4]) -> bool {
     };
     let r = u32::from(Ipv4Addr::from(remote));
     for ia in addrs {
+        if !is_usable_lan_iface(&ia) {
+            continue;
+        }
         if let IfAddr::V4(v4) = &ia.addr {
             if v4.ip.is_loopback() || v4.ip.is_link_local() {
                 continue;
@@ -379,5 +430,20 @@ mod tests {
         assert!(p256_public_key(&[0xffu8; 33], &[1u8; 32]).is_err());
         // Empty input must not panic.
         assert!(p256_public_key(&[], &[]).is_err());
+    }
+
+    #[test]
+    fn virtual_iface_detection_filters_bridges_and_tunnels() {
+        assert!(is_virtual_iface("lo"));
+        assert!(is_virtual_iface("docker0"));
+        assert!(is_virtual_iface("br-76b915dc2df2"));
+        assert!(is_virtual_iface("veth123abc"));
+        assert!(is_virtual_iface("virbr0"));
+        assert!(is_virtual_iface("tun0"));
+        assert!(is_virtual_iface("wg0"));
+        assert!(is_virtual_iface("tailscale0"));
+        assert!(!is_virtual_iface("wlo1"));
+        assert!(!is_virtual_iface("wlan0"));
+        assert!(!is_virtual_iface("enp3s0"));
     }
 }

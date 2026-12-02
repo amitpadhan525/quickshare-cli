@@ -257,9 +257,14 @@ pub async fn scan_once(
     Ok(targets.into_values().collect())
 }
 
-/// Collects every visible receiver seen during a full `window` (unlike
-/// [`scan_once`], which stops at the first). Used by the discovery loop.
-async fn scan_all(adapter: &Adapter, window: Duration) -> Result<Vec<BleTarget>, anyhow::Error> {
+/// Streams visible receivers seen during `window` (and exits immediately if
+/// `ctk` is cancelled so dialing never races an active BlueZ discovery).
+async fn scan_window(
+    adapter: &Adapter,
+    window: Duration,
+    sender: &Sender<EndpointInfo>,
+    ctk: &CancellationToken,
+) -> Result<(), anyhow::Error> {
     if let Err(e) = adapter
         .set_discovery_filter(DiscoveryFilter {
             transport: DiscoveryTransport::Le,
@@ -273,10 +278,12 @@ async fn scan_all(adapter: &Adapter, window: Duration) -> Result<Vec<BleTarget>,
     let mut events = adapter.discover_devices_with_changes().await?;
     let uuid = Uuid::from_u16(QS_SERVICE_UUID);
     let deadline = Instant::now() + window;
-    let mut targets: HashMap<Address, BleTarget> = HashMap::new();
+    let mut emitted: HashMap<Address, BleTarget> = HashMap::new();
+    let mut deferred_cached: HashMap<Address, BleTarget> = HashMap::new();
 
     loop {
         let ev = tokio::select! {
+            _ = ctk.cancelled() => return Ok(()),
             _ = tokio::time::sleep_until(deadline) => break,
             ev = events.next() => match ev { Some(e) => e, None => break },
         };
@@ -298,14 +305,60 @@ async fn scan_all(adapter: &Adapter, window: Duration) -> Result<Vec<BleTarget>,
         }
         let addr_type = dev.address_type().await.unwrap_or(AddressType::LeRandom);
         if let Some(t) = advert.into_target(addr, addr_type) {
-            targets.insert(addr, t);
+            let live = dev.rssi().await.ok().flatten().is_some();
+            if live {
+                let is_new = !emitted.contains_key(&addr);
+                emitted.insert(addr, t.clone());
+                if is_new {
+                    let _ = sender.send(EndpointInfo {
+                        id: format!("ble://{}", t.rdi.name),
+                        name: Some(t.rdi.name.clone()),
+                        rtype: Some(t.rdi.device_type),
+                        present: Some(true),
+                        ble_addr: Some(t.addr.to_string()),
+                        ble_psm: Some(t.psm),
+                        ..Default::default()
+                    });
+                }
+            } else {
+                deferred_cached.insert(addr, t);
+            }
         }
     }
-    Ok(targets.into_values().collect())
+
+    if ctk.is_cancelled() {
+        return Ok(());
+    }
+
+    // Re-check any cached entries at window end: if BlueZ updated their RSSI
+    // during this scan window they're live on the air; otherwise only emit
+    // cached entries as a last resort when nothing live was seen.
+    for (addr, t) in deferred_cached {
+        if emitted.contains_key(&addr) {
+            continue;
+        }
+        let gained_rssi = match adapter.device(addr) {
+            Ok(d) => d.rssi().await.ok().flatten().is_some(),
+            Err(_) => false,
+        };
+        if gained_rssi || emitted.is_empty() {
+            let _ = sender.send(EndpointInfo {
+                id: format!("ble://{}", t.rdi.name),
+                name: Some(t.rdi.name.clone()),
+                rtype: Some(t.rdi.device_type.clone()),
+                present: Some(true),
+                ble_addr: Some(t.addr.to_string()),
+                ble_psm: Some(t.psm),
+                ..Default::default()
+            });
+            emitted.insert(addr, t);
+        }
+    }
+    Ok(())
 }
 
 const DISCOVERY_WINDOW: Duration = Duration::from_secs(3);
-const DISCOVERY_PAUSE: Duration = Duration::from_secs(4);
+const DISCOVERY_PAUSE: Duration = Duration::from_secs(2);
 
 /// Long-running discovery of phones on their Quick Share receive screen, for
 /// the *send* side. Duty-cycles a short scan (so the 0xFE2C "nudge" advert the
@@ -334,21 +387,8 @@ pub async fn ble_discovery(sender: Sender<EndpointInfo>, ctk: CancellationToken)
         if ctk.is_cancelled() {
             break;
         }
-        match scan_all(&adapter, DISCOVERY_WINDOW).await {
-            Ok(found) => {
-                for t in found {
-                    let _ = sender.send(EndpointInfo {
-                        id: format!("ble://{}", t.rdi.name),
-                        name: Some(t.rdi.name.clone()),
-                        rtype: Some(t.rdi.device_type),
-                        present: Some(true),
-                        ble_addr: Some(t.addr.to_string()),
-                        ble_psm: Some(t.psm),
-                        ..Default::default()
-                    });
-                }
-            }
-            Err(e) => debug!("{INNER_NAME}: discovery scan failed: {e}"),
+        if let Err(e) = scan_window(&adapter, DISCOVERY_WINDOW, &sender, &ctk).await {
+            debug!("{INNER_NAME}: discovery scan failed: {e}");
         }
         tokio::select! {
             _ = ctk.cancelled() => break,
@@ -370,6 +410,14 @@ pub async fn dial(
     adapter: &Adapter,
     target: &BleTarget,
 ) -> Result<MigratableStream, anyhow::Error> {
+    dial_with_attempts(adapter, target, 5).await
+}
+
+pub async fn dial_with_attempts(
+    adapter: &Adapter,
+    target: &BleTarget,
+    max_attempts: u8,
+) -> Result<MigratableStream, anyhow::Error> {
     let local = adapter.address().await?;
 
     // Drop any active ACL link BlueZ still holds to the phone from discovery: while one
@@ -388,7 +436,7 @@ pub async fn dial(
     // the first write then fails ENOTCONN. So validate by sending the opening
     // RequestDataConnection frame, and retry the whole connect if it fails.
     let mut stream = None;
-    for attempt in 1..=5 {
+    for attempt in 1..=max_attempts.max(1) {
         let socket = Socket::<Stream>::new_stream()?;
         // The phone accepts an insecure (unbonded) channel; asking for more fails.
         socket.set_security(Security {

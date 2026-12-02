@@ -171,6 +171,12 @@ pub struct InboundRequest<S = TcpStream> {
     /// The sender's advertised LAN address (from its ConnectionRequest's
     /// medium_metadata); decides the bandwidth-upgrade path.
     remote_ip: Option<[u8; 4]>,
+    /// The sender's 4-byte Nearby endpoint id (from ConnectionRequest), used
+    /// to route multiplexed BWU connections on the shared port (e.g. 45333).
+    remote_endpoint_id: Option<String>,
+    /// Whether the sender advertised host capability (`support_wifi_hotspot_host`
+    /// or `support_wifi_direct_group_owner`) and specifically Wi-Fi Direct GO.
+    remote_can_host: (bool, bool),
     /// Host our own hotspot for the next upgrade attempt (no shared LAN with
     /// the sender, or the LAN offer already failed once).
     bwu_try_hotspot: bool,
@@ -178,6 +184,17 @@ pub struct InboundRequest<S = TcpStream> {
     /// transfer; torn down (and Wi-Fi restored) on drop.
     #[cfg(all(feature = "experimental", target_os = "linux"))]
     hotspot_guard: Option<crate::hdl::HotspotGuard>,
+    /// Keeps our membership of a peer-hosted Wi-Fi Direct / hotspot network
+    /// alive for the length of the transfer; restores prior Wi-Fi on drop.
+    #[cfg(all(feature = "experimental", target_os = "linux"))]
+    join_guard: Option<crate::hdl::JoinGuard>,
+    /// Shared BWU connection router for port-multiplexed upgrades (port 45333).
+    #[cfg(all(feature = "experimental", target_os = "linux"))]
+    bwu_router: Option<crate::hdl::BwuRouter>,
+    /// True once an upgrade channel negotiated disabling UKEY2 encryption.
+    plaintext_channel: bool,
+    /// Avoid repeating the missing-dnsmasq warning on retries.
+    warned_no_dnsmasq: bool,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
@@ -202,15 +219,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
             post_accept_lan_tries: 0,
             bwu_retry_at: None,
             remote_ip: None,
+            remote_endpoint_id: None,
+            remote_can_host: (false, false),
             bwu_try_hotspot: false,
             #[cfg(all(feature = "experimental", target_os = "linux"))]
             hotspot_guard: None,
+            #[cfg(all(feature = "experimental", target_os = "linux"))]
+            join_guard: None,
+            #[cfg(all(feature = "experimental", target_os = "linux"))]
+            bwu_router: None,
+            plaintext_channel: false,
+            warned_no_dnsmasq: false,
         }
     }
 
     /// Enable Wi-Fi bandwidth upgrade for this (BLE) session.
     pub fn set_bwu_tcp_port(&mut self, port: u16) {
         self.bwu_tcp_port = Some(port);
+    }
+
+    /// Attach the shared BWU router so upgrades multiplex onto `TcpServer`'s port.
+    #[cfg(all(feature = "experimental", target_os = "linux"))]
+    pub fn set_bwu_router(&mut self, router: crate::hdl::BwuRouter) {
+        self.bwu_router = Some(router);
     }
 
     /// Consume the "run the bandwidth upgrade now" flag.
@@ -372,6 +403,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
     }
 
     async fn decrypt_offline_frame(&mut self, data: &[u8]) -> Result<OfflineFrame, anyhow::Error> {
+        if self.plaintext_channel {
+            return Ok(OfflineFrame::decode(data)?);
+        }
         let smsg = SecureMessage::decode(data)?;
         let mut hmac = HmacSha256::new_from_slice(self.state.recv_hmac_key.as_ref().unwrap())?;
         hmac.update(&smsg.header_and_body);
@@ -551,9 +585,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
                 .await;
             }
             _ => {
-                debug!("Handling SecureMessage frame");
-                let smsg = SecureMessage::decode(&*frame_data)?;
-                self.decrypt_and_process_secure_message(&smsg).await?;
+                if self.plaintext_channel {
+                    let offline = location_nearby_connections::OfflineFrame::decode(&*frame_data)?;
+                    self.process_offline_frame(offline).await?;
+                } else {
+                    debug!("Handling SecureMessage frame");
+                    let smsg = SecureMessage::decode(&*frame_data)?;
+                    self.decrypt_and_process_secure_message(&smsg).await?;
+                }
             }
         }
 
@@ -589,6 +628,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
             .as_ref()
             .and_then(|m| m.ip_address.as_ref())
             .and_then(|b| <[u8; 4]>::try_from(b.as_slice()).ok());
+        self.remote_endpoint_id = connection_request.endpoint_id.clone();
+        self.remote_can_host = connection_request
+            .medium_metadata
+            .as_ref()
+            .and_then(|m| m.medium_role.as_ref())
+            .map(|r| {
+                let direct = r.support_wifi_direct_group_owner();
+                let hotspot = r.support_wifi_hotspot_host();
+                (direct || hotspot, direct)
+            })
+            .unwrap_or((false, false));
 
         let endpoint_info = connection_request
             .endpoint_info
@@ -1571,8 +1621,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
         .await;
 
         // Upgrade to Wi-Fi after consent so PairedKey + Introduction stay intact
-        // on BLE and only real file transfers pay the TCP/Hotspot upgrade setup.
-        if self.bwu_tcp_port.is_some() && !self.state.transferred_files.is_empty() {
+        // on BLE and only real file transfers above the small-file threshold
+        // pay the TCP/Hotspot upgrade setup.
+        let total_bytes: i64 = self
+            .state
+            .transferred_files
+            .values()
+            .map(|f| f.total_size)
+            .sum();
+        let force_bwu = std::env::var("PACKET_BWU_FORCE")
+            .map(|v| v.eq_ignore_ascii_case("on") || v == "1")
+            .unwrap_or(false);
+        let ble_skip_limit = if self.state.id == "ble-l2cap" {
+            256 * 1024
+        } else {
+            64 * 1024
+        };
+        if self.bwu_tcp_port.is_some()
+            && !self.state.transferred_files.is_empty()
+            && (force_bwu || total_bytes > ble_skip_limit)
+        {
             self.bwu_pending = true;
         }
 
@@ -1749,6 +1817,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
     }
 
     async fn encrypt_and_send(&mut self, frame: &OfflineFrame) -> Result<(), anyhow::Error> {
+        if self.plaintext_channel {
+            return self.send_frame(frame.encode_to_vec()).await;
+        }
         let d2d_msg = DeviceToDeviceMessage {
             sequence_number: Some(self.get_server_seq_inc().await),
             message: Some(frame.encode_to_vec()),
@@ -1963,14 +2034,119 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         Ok(())
     }
 
+    /// Prepare a TCP upgrade endpoint: if a `BwuRouter` is attached (sharing
+    /// `TcpServer`'s port, e.g. 45333), register a waiter on it so incoming
+    /// `CLIENT_INTRODUCTION` connections pass straight through `ufw`; otherwise
+    /// fall back to binding a dedicated listener.
+    fn open_bwu_endpoint(
+        &self,
+        bind_ip: Option<std::net::Ipv4Addr>,
+    ) -> Result<(u16, Option<tokio::net::TcpListener>, Option<crate::hdl::BwuWaiter>), anyhow::Error>
+    {
+        if let Some(router) = &self.bwu_router {
+            let port = router.tcp_port();
+            if port != 0 && (bind_ip.is_none() || port == crate::hdl::HOTSPOT_TCP_PORT) {
+                let waiter = router.register(self.remote_endpoint_id.as_deref());
+                return Ok((port, None, Some(waiter)));
+            }
+        }
+        let listener = if let Some(gw) = bind_ip {
+            std::net::TcpListener::bind((gw, crate::hdl::HOTSPOT_TCP_PORT))
+                .or_else(|_| std::net::TcpListener::bind((gw, 0)))?
+        } else {
+            std::net::TcpListener::bind("0.0.0.0:0")?
+        };
+        listener.set_nonblocking(true)?;
+        let listener = tokio::net::TcpListener::from_std(listener)?;
+        let port = listener.local_addr()?.port();
+        Ok((port, Some(listener), None))
+    }
+
+    /// Waits for an incoming BWU TCP connection on either the shared
+    /// `BwuWaiter` or a dedicated `TcpListener`, while keeping BLE frames and
+    /// consent/cancel channel messages serviced. Returns `Ok(None)` on timeout
+    /// or `UPGRADE_FAILURE`.
+    async fn wait_for_bwu_tcp(
+        &mut self,
+        listener: Option<tokio::net::TcpListener>,
+        mut waiter: Option<crate::hdl::BwuWaiter>,
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Option<TcpStream>, anyhow::Error> {
+        use location_nearby_connections::bandwidth_upgrade_negotiation_frame::EventType;
+
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            tokio::select! {
+                i = self.receiver.recv() => {
+                    if let Ok(channel_msg) = i {
+                        self.handle_channel_msg(channel_msg).await?;
+                    }
+                }
+                accepted = async {
+                    match &listener {
+                        Some(l) => l.accept().await,
+                        None => std::future::pending().await,
+                    }
+                } => match accepted {
+                    Ok((s, peer)) => {
+                        info!("BWU({label}): peer connected over TCP from {peer}");
+                        return Ok(Some(s));
+                    }
+                    Err(e) => {
+                        warn!("BWU({label}): TCP accept failed ({e}); staying on BLE");
+                        return Ok(None);
+                    }
+                },
+                routed = async {
+                    match &mut waiter {
+                        Some(w) => (&mut w.rx).await,
+                        None => std::future::pending().await,
+                    }
+                } => match routed {
+                    Ok(s) => {
+                        info!("BWU({label}): peer connected via shared TCP port");
+                        return Ok(Some(s));
+                    }
+                    Err(_) => {
+                        warn!("BWU({label}): shared router waiter closed; staying on BLE");
+                        return Ok(None);
+                    }
+                },
+                frame = Self::read_raw_frame(&mut self.socket) => {
+                    let offline = self.decrypt_offline_frame(&frame?).await?;
+                    let is_upgrade_failure = offline
+                        .v1
+                        .as_ref()
+                        .filter(|v| {
+                            v.r#type()
+                                == location_nearby_connections::v1_frame::FrameType::BandwidthUpgradeNegotiation
+                        })
+                        .and_then(|v| v.bandwidth_upgrade_negotiation.as_ref())
+                        .map(|b| b.event_type() == EventType::UpgradeFailure)
+                        .unwrap_or(false);
+                    if is_upgrade_failure {
+                        warn!("BWU({label}): peer reported UPGRADE_FAILURE; continuing over BLE");
+                        return Ok(None);
+                    }
+                    if let Err(e) = self.process_offline_frame(offline).await {
+                        debug!("BWU({label}) wait: error processing frame: {e}");
+                    }
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    warn!("BWU({label}): no TCP upgrade within timeout; staying on BLE");
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
     /// Run the Wi-Fi bandwidth upgrade: offer a TCP path over the (encrypted) BLE
     /// channel, accept the phone, exchange the plaintext CLIENT_INTRODUCTION/ACK,
     /// drain the BLE channel, then swap the socket to TCP so the (large) payload
     /// streams over Wi-Fi with the same keys/sequence numbers. On failure the
     /// session stays on BLE — never worse than BLE-only.
     pub async fn do_bwu(&mut self) -> Result<(), anyhow::Error> {
-        use location_nearby_connections::bandwidth_upgrade_negotiation_frame::EventType;
-
         if matches!(self.socket, crate::hdl::MigratableStream::Tcp(_)) {
             return Ok(());
         }
@@ -1987,91 +2163,48 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         }
         if self.bwu_try_hotspot {
             // Hosting a hotspot tears this machine off its own Wi-Fi -- don't
-            // do that before the user has even accepted the transfer. The
-            // harmless WIFI_LAN offer still goes out early (matching Android),
-            // but the disruptive path waits for consent; poll again shortly
-            // without burning a retry-ladder slot.
+            // do that before the user has even accepted the transfer.
             if self.state.state != TransferState::ReceivingFiles {
                 debug!("BWU: hotspot path deferred until the transfer is accepted");
                 self.bwu_retry_at = Some(tokio::time::Instant::now() + Duration::from_secs(2));
                 return Ok(());
             }
+            if !crate::hdl::has_dnsmasq() {
+                if !self.warned_no_dnsmasq {
+                    self.warned_no_dnsmasq = true;
+                    warn!(
+                        "BWU: local hotspot unavailable because 'dnsmasq' is not installed \
+                         (install with: sudo pacman -S dnsmasq); trying peer-hosted upgrade or BLE"
+                    );
+                }
+                if self.remote_can_host.0 {
+                    return self.do_bwu_via_peer_host().await;
+                }
+                self.bwu_retry_at = None;
+                return Ok(());
+            }
             return self.do_bwu_hotspot().await;
         }
 
-        let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await?;
-        let port = listener.local_addr()?.port();
+        let (port, listener, waiter) = self.open_bwu_endpoint(None)?;
 
         // Offer WIFI_LAN over the encrypted BLE channel.
         self.send_upgrade_path_available(port).await?;
 
-        // Wait for the phone to connect over TCP -- while KEEPING the BLE
-        // channel read AND watching user consent/cancel: a phone on another
-        // network or with Wi-Fi off reports UPGRADE_FAILURE or ignores it, so
-        // cap the LAN wait tightly (8s first offer, 5s post-accept) instead of
-        // blocking consent or stalling for 30s+ per attempt.
         let lan_wait = if self.post_accept_lan_tries > 0 {
             Duration::from_secs(5)
         } else {
             Duration::from_secs(8)
         };
-        let deadline = tokio::time::Instant::now() + lan_wait;
-        let mut tcp = loop {
-            tokio::select! {
-                i = self.receiver.recv() => {
-                    if let Ok(channel_msg) = i {
-                        self.handle_channel_msg(channel_msg).await?;
-                    }
-                }
-                accepted = listener.accept() => match accepted {
-                    Ok((s, peer)) => {
-                        info!("BWU: phone connected over TCP from {peer}");
-                        break s;
-                    }
-                    Err(e) => {
-                        warn!("BWU: TCP accept failed ({e}); staying on BLE");
-                        if self.state.state == TransferState::ReceivingFiles {
-                            self.post_accept_lan_tries = self.post_accept_lan_tries.max(1);
-                        }
-                        self.bwu_failure_fallback();
-                        return Ok(());
-                    }
-                },
-                frame = Self::read_raw_frame(&mut self.socket) => {
-                    let offline = self.decrypt_offline_frame(&frame?).await?;
-                    let is_upgrade_failure = offline
-                        .v1
-                        .as_ref()
-                        .filter(|v| {
-                            v.r#type()
-                                == location_nearby_connections::v1_frame::FrameType::BandwidthUpgradeNegotiation
-                        })
-                        .and_then(|v| v.bandwidth_upgrade_negotiation.as_ref())
-                        .map(|b| b.event_type() == EventType::UpgradeFailure)
-                        .unwrap_or(false);
-                    if is_upgrade_failure {
-                        warn!("BWU: phone reported UPGRADE_FAILURE; continuing over BLE");
-                        if self.state.state == TransferState::ReceivingFiles {
-                            self.post_accept_lan_tries = self.post_accept_lan_tries.max(1);
-                        }
-                        self.bwu_failure_fallback();
-                        return Ok(());
-                    }
-                    // Keep the handshake moving (paired-key frames, keep-alives,
-                    // introduction, etc.).
-                    if let Err(e) = self.process_offline_frame(offline).await {
-                        debug!("BWU wait: error processing frame: {e}");
-                    }
-                }
-                _ = tokio::time::sleep_until(deadline) => {
-                    warn!("BWU: no TCP upgrade within timeout; staying on BLE");
-                    if self.state.state == TransferState::ReceivingFiles {
-                        self.post_accept_lan_tries = self.post_accept_lan_tries.max(1);
-                    }
-                    self.bwu_failure_fallback();
-                    return Ok(());
-                }
+        let Some(mut tcp) = self
+            .wait_for_bwu_tcp(listener, waiter, lan_wait, "lan")
+            .await?
+        else {
+            if self.state.state == TransferState::ReceivingFiles {
+                self.post_accept_lan_tries = self.post_accept_lan_tries.max(1);
             }
+            self.bwu_failure_fallback();
+            return Ok(());
         };
 
         // Plaintext CLIENT_INTRODUCTION → CLIENT_INTRODUCTION_ACK on the new socket.
@@ -2091,9 +2224,148 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         // L2CAP weave bridge to send SOCKET_CTRL_DISCONNECTION and close cleanly.
         self.socket = crate::hdl::MigratableStream::Tcp(tcp);
         info!("BWU: upgraded to Wi-Fi-LAN; payload continues over TCP");
-        // Announce ourselves on the new channel (both sides restart keep-alives
-        // after a channel switch); also un-sticks a sender waiting to see the
-        // receiver's traffic before resuming the payload.
+        let _ = self.send_keepalive(false).await;
+        Ok(())
+    }
+
+    /// Ask a host-capable sender to host a Wi-Fi Direct / Hotspot AP and join
+    /// it as a client (used when this Linux host cannot run a local hotspot).
+    async fn do_bwu_via_peer_host(&mut self) -> Result<(), anyhow::Error> {
+        use location_nearby_connections::bandwidth_upgrade_negotiation_frame::upgrade_path_info::{
+            Medium as UpMedium, UpgradePathRequest,
+        };
+        use location_nearby_connections::bandwidth_upgrade_negotiation_frame::{
+            EventType, UpgradePathInfo,
+        };
+
+        let mediums = if self.remote_can_host.1 {
+            vec![UpMedium::WifiDirect as i32, UpMedium::WifiHotspot as i32]
+        } else {
+            vec![UpMedium::WifiHotspot as i32]
+        };
+        let req = UpgradePathInfo {
+            upgrade_path_request: Some(UpgradePathRequest {
+                mediums,
+                medium_meta_data: Some(location_nearby_connections::MediumMetadata {
+                    supports_5_ghz: Some(true),
+                    ap_frequency: Some(-1),
+                    medium_role: Some(location_nearby_connections::MediumRole {
+                        support_wifi_hotspot_client: Some(true),
+                        support_wifi_direct_group_client: Some(true),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            }),
+            ..Default::default()
+        };
+        info!("BWU: requesting peer-hosted Wi-Fi upgrade via UPGRADE_PATH_REQUEST");
+        self.encrypt_and_send(&Self::bwu_frame(
+            EventType::UpgradePathRequest,
+            Some(req),
+            None,
+        ))
+        .await?;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let (ssid, password, gateway, port, disables_enc) = loop {
+            tokio::select! {
+                i = self.receiver.recv() => {
+                    if let Ok(channel_msg) = i {
+                        self.handle_channel_msg(channel_msg).await?;
+                    }
+                }
+                frame = Self::read_raw_frame(&mut self.socket) => {
+                    let offline = self.decrypt_offline_frame(&frame?).await?;
+                    let bwu = offline.v1.as_ref()
+                        .filter(|v| v.r#type() == location_nearby_connections::v1_frame::FrameType::BandwidthUpgradeNegotiation)
+                        .and_then(|v| v.bandwidth_upgrade_negotiation.as_ref());
+                    if let Some(bwu) = bwu {
+                        match bwu.event_type() {
+                            EventType::UpgradePathAvailable => {
+                                let upi = bwu.upgrade_path_info.as_ref();
+                                let disables = upi.and_then(|u| u.supports_disabling_encryption) == Some(true);
+                                let creds = upi.and_then(|u| u.wifi_direct_credentials.as_ref()).map(|c| {
+                                    (c.ssid().to_owned(), c.password().to_owned(), c.gateway().to_owned(), c.port())
+                                }).or_else(|| {
+                                    upi.and_then(|u| u.wifi_hotspot_credentials.as_ref()).map(|c| {
+                                        (c.ssid().to_owned(), c.password().to_owned(), c.gateway().to_owned(), c.port())
+                                    })
+                                });
+                                if let Some((s, p, g, pt)) = creds {
+                                    break (s, p, g, pt as u16, disables);
+                                }
+                                warn!("BWU: peer UPGRADE_PATH_AVAILABLE had no hotspot/direct credentials");
+                                return Ok(());
+                            }
+                            EventType::UpgradeFailure => {
+                                warn!("BWU: peer declined UPGRADE_PATH_REQUEST; staying on BLE");
+                                return Ok(());
+                            }
+                            _ => {}
+                        }
+                    } else if let Err(e) = self.process_offline_frame(offline).await {
+                        debug!("BWU peer-host wait: error processing frame: {e}");
+                    }
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    warn!("BWU: peer did not respond to UPGRADE_PATH_REQUEST; staying on BLE");
+                    return Ok(());
+                }
+            }
+        };
+
+        let guard = match crate::hdl::join_wifi(&ssid, &password).await {
+            Ok(g) => g,
+            Err(e) => {
+                warn!("BWU: couldn't join peer network '{ssid}' ({e}); staying on BLE");
+                return Ok(());
+            }
+        };
+        let gw: std::net::Ipv4Addr = match gateway.parse() {
+            Ok(ip) => ip,
+            Err(_) => {
+                warn!("BWU: invalid peer gateway '{gateway}'; staying on BLE");
+                return Ok(());
+            }
+        };
+        let connect_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut tcp = loop {
+            match tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::net::TcpStream::connect((gw, port)),
+            )
+            .await
+            {
+                Ok(Ok(s)) => break s,
+                _ if tokio::time::Instant::now() < connect_deadline => {
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                }
+                _ => {
+                    warn!("BWU: couldn't reach {gw}:{port} on '{ssid}'; staying on BLE");
+                    return Ok(());
+                }
+            }
+        };
+
+        let intro = Self::bwu_frame(
+            EventType::ClientIntroduction,
+            None,
+            Some(location_nearby_connections::bandwidth_upgrade_negotiation_frame::ClientIntroduction {
+                endpoint_id: self.remote_endpoint_id.clone(),
+                supports_disabling_encryption: Some(disables_enc),
+            }),
+        );
+        send_frame_on(&mut tcp, &intro.encode_to_vec()).await?;
+        let _ = tokio::time::timeout(Duration::from_secs(3), read_frame_from(&mut tcp)).await;
+
+        self.drain_prior_channel().await?;
+        self.join_guard = Some(guard);
+        if disables_enc {
+            self.plaintext_channel = true;
+        }
+        self.socket = crate::hdl::MigratableStream::Tcp(tcp);
+        info!("BWU: upgraded via peer-hosted Wi-Fi '{ssid}'; payload continues over TCP");
         let _ = self.send_keepalive(false).await;
         Ok(())
     }
@@ -2112,15 +2384,18 @@ impl InboundRequest<crate::hdl::MigratableStream> {
             Ok(g) => g,
             Err(e) => {
                 warn!("BWU: couldn't host a hotspot ({e}); staying on BLE");
+                if self.remote_can_host.0 {
+                    return self.do_bwu_via_peer_host().await;
+                }
                 // Only fall back to the LAN offer if we actually have a LAN.
                 self.bwu_try_hotspot = crate::utils::local_ipv4().is_none();
-                self.schedule_bwu_retry();
+                if !self.bwu_try_hotspot {
+                    self.schedule_bwu_retry();
+                }
                 return Ok(());
             }
         };
-        let listener =
-            tokio::net::TcpListener::bind((guard.gateway, crate::hdl::HOTSPOT_TCP_PORT)).await?;
-        let port = listener.local_addr()?.port();
+        let (port, listener, waiter) = self.open_bwu_endpoint(Some(guard.gateway))?;
         info!(
             "BWU: hosting hotspot '{}' (gateway {}:{port}) for the sender to join",
             guard.ssid, guard.gateway
@@ -2147,55 +2422,20 @@ impl InboundRequest<crate::hdl::MigratableStream> {
 
         // The phone must enable its radio, join our network and get DHCP —
         // allow generously, while keeping the BLE channel read.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(45);
-        let mut tcp = loop {
-            tokio::select! {
-                i = self.receiver.recv() => {
-                    if let Ok(channel_msg) = i {
-                        self.handle_channel_msg(channel_msg).await?;
-                    }
-                }
-                accepted = listener.accept() => match accepted {
-                    Ok((s, peer)) => {
-                        info!("BWU: sender joined our hotspot and connected from {peer}");
-                        break s;
-                    }
-                    Err(e) => {
-                        warn!("BWU: accept on the hotspot failed ({e}); staying on BLE");
-                        self.bwu_try_hotspot = crate::utils::local_ipv4().is_none();
-                        self.schedule_bwu_retry();
-                        return Ok(());
-                    }
-                },
-                frame = Self::read_raw_frame(&mut self.socket) => {
-                    let offline = self.decrypt_offline_frame(&frame?).await?;
-                    let is_upgrade_failure = offline
-                        .v1
-                        .as_ref()
-                        .filter(|v| {
-                            v.r#type()
-                                == location_nearby_connections::v1_frame::FrameType::BandwidthUpgradeNegotiation
-                        })
-                        .and_then(|v| v.bandwidth_upgrade_negotiation.as_ref())
-                        .map(|b| b.event_type() == EventType::UpgradeFailure)
-                        .unwrap_or(false);
-                    if is_upgrade_failure {
-                        warn!("BWU: sender couldn't join our hotspot (UPGRADE_FAILURE); staying on BLE");
-                        self.bwu_try_hotspot = crate::utils::local_ipv4().is_none();
-                        self.schedule_bwu_retry();
-                        return Ok(());
-                    }
-                    if let Err(e) = self.process_offline_frame(offline).await {
-                        debug!("BWU hotspot wait: error processing frame: {e}");
-                    }
-                }
-                _ = tokio::time::sleep_until(deadline) => {
-                    warn!("BWU: sender never joined our hotspot; staying on BLE");
-                    self.bwu_try_hotspot = crate::utils::local_ipv4().is_none();
-                    self.schedule_bwu_retry();
-                    return Ok(());
-                }
+        let Some(mut tcp) = self
+            .wait_for_bwu_tcp(listener, waiter, Duration::from_secs(45), "hotspot")
+            .await?
+        else {
+            warn!(
+                "BWU: hotspot upgrade timed out/rejected (if using ufw, ensure DHCP 67/udp and TCP {port} are allowed)"
+            );
+            drop(guard);
+            if self.remote_can_host.0 {
+                return self.do_bwu_via_peer_host().await;
             }
+            self.bwu_try_hotspot = crate::utils::local_ipv4().is_none();
+            self.schedule_bwu_retry();
+            return Ok(());
         };
 
         // Plaintext CLIENT_INTRODUCTION → CLIENT_INTRODUCTION_ACK on the new socket.

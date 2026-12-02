@@ -95,6 +95,7 @@ pub struct ReceiverGattServer {
     advertisement: Vec<u8>,
     sender: Sender<ChannelMessage>,
     tcp_port: u16,
+    bwu_router: Option<crate::hdl::BwuRouter>,
 }
 
 impl ReceiverGattServer {
@@ -112,7 +113,12 @@ impl ReceiverGattServer {
             advertisement,
             sender,
             tcp_port,
+            bwu_router: None,
         })
+    }
+
+    pub fn set_bwu_router(&mut self, router: crate::hdl::BwuRouter) {
+        self.bwu_router = Some(router);
     }
 
     pub async fn run(&self, ctk: CancellationToken) -> Result<(), anyhow::Error> {
@@ -128,6 +134,8 @@ impl ReceiverGattServer {
         let write_chan = chan.clone();
         let sender = self.sender.clone();
         let tcp_port = self.tcp_port;
+        let bwu_router = self.bwu_router.clone();
+        let server_ctk = ctk.clone();
         let adapter = self.adapter.clone();
         let slot0_adapter = self.adapter.clone();
         // Devices whose slot-0 connection we're already waiting out (a long
@@ -209,8 +217,19 @@ impl ReceiverGattServer {
                                 let chan = chan.clone();
                                 let sender = sender.clone();
                                 let adapter = adapter.clone();
+                                let bwu_router = bwu_router.clone();
+                                let server_ctk = server_ctk.clone();
                                 Box::pin(async move {
-                                    weave_session(notifier, chan, sender, tcp_port, adapter).await;
+                                    weave_session(
+                                        notifier,
+                                        chan,
+                                        sender,
+                                        tcp_port,
+                                        bwu_router,
+                                        server_ctk,
+                                        adapter,
+                                    )
+                                    .await;
                                 })
                             })),
                             ..Default::default()
@@ -244,6 +263,8 @@ async fn weave_session(
     chan: Arc<Mutex<WeaveChannel>>,
     sender: Sender<ChannelMessage>,
     tcp_port: u16,
+    bwu_router: Option<crate::hdl::BwuRouter>,
+    server_ctk: CancellationToken,
     adapter: Arc<Adapter>,
 ) {
     // Claim the packet stream for this session. A notification session starting
@@ -280,7 +301,16 @@ async fn weave_session(
     // pauses our advertisement outright.
     let _suppressor = BleScanSuppressor::new();
 
-    let peer = weave_session_inner(notifier, &mut rx, ctk, sender, tcp_port).await;
+    let peer = weave_session_inner(
+        notifier,
+        &mut rx,
+        ctk,
+        sender,
+        tcp_port,
+        bwu_router,
+        server_ctk,
+    )
+    .await;
 
     // Hand a fresh channel back, dropping anything this connection left queued
     // along with the old one.
@@ -338,6 +368,8 @@ async fn weave_session_inner(
     ctk: CancellationToken,
     sender: Sender<ChannelMessage>,
     tcp_port: u16,
+    bwu_router: Option<crate::hdl::BwuRouter>,
+    server_ctk: CancellationToken,
 ) -> Option<Address> {
     info!("{INNER_NAME}: weave: notify session open");
 
@@ -421,17 +453,36 @@ async fn weave_session_inner(
             isender,
         );
         ir.set_bwu_tcp_port(tcp_port);
+        if let Some(router) = bwu_router {
+            ir.set_bwu_router(router);
+        }
         loop {
-            if let Err(e) = ir.handle().await {
-                if !matches!(e.downcast_ref(), Some(AppError::NotAnError)) {
-                    debug!("{INNER_NAME}: weave inbound ended: {e}");
+            tokio::select! {
+                _ = server_ctk.cancelled() => {
+                    debug!("{INNER_NAME}: weave inbound cancelled by shutdown");
+                    break;
                 }
-                break;
+                r = ir.handle() => {
+                    if let Err(e) = r {
+                        if !matches!(e.downcast_ref(), Some(AppError::NotAnError)) {
+                            debug!("{INNER_NAME}: weave inbound ended: {e}");
+                        }
+                        break;
+                    }
+                }
             }
             // Once the encrypted connection is up, upgrade the payload to Wi-Fi.
             if ir.take_bwu_pending() || ir.bwu_retry_due() {
-                if let Err(e) = ir.do_bwu().await {
-                    warn!("{INNER_NAME}: BWU failed, staying on BLE: {e}");
+                tokio::select! {
+                    _ = server_ctk.cancelled() => {
+                        debug!("{INNER_NAME}: weave BWU cancelled by shutdown");
+                        break;
+                    }
+                    r = ir.do_bwu() => {
+                        if let Err(e) = r {
+                            warn!("{INNER_NAME}: BWU failed, staying on BLE: {e}");
+                        }
+                    }
                 }
             }
         }

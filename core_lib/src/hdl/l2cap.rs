@@ -176,6 +176,7 @@ impl L2capServer {
         advert: Vec<u8>,
         sender: Sender<ChannelMessage>,
         tcp_port: u16,
+        bwu_router: Option<crate::hdl::BwuRouter>,
         ctk: CancellationToken,
     ) {
         info!("{INNER_NAME}: accepting Quick Share connections");
@@ -191,12 +192,14 @@ impl L2capServer {
                         let advert = advert.clone();
                         let sender = sender.clone();
                         let adapter = self.adapter.clone();
+                        let bwu_router = bwu_router.clone();
+                        let conn_ctk = ctk.clone();
                         tokio::spawn(async move {
                             // Scanning steals airtime from the link, exactly
                             // as it does from GATT sessions.
                             let _suppressor = BleScanSuppressor::new();
                             if let Err(e) =
-                                serve_connection(stream, &advert, sender, tcp_port).await
+                                serve_connection(stream, &advert, sender, tcp_port, bwu_router, conn_ctk).await
                             {
                                 debug!("{INNER_NAME}: connection from {} ended: {e}", peer.addr);
                             }
@@ -241,6 +244,8 @@ async fn serve_connection(
     advert: &[u8],
     sender: Sender<ChannelMessage>,
     tcp_port: u16,
+    bwu_router: Option<crate::hdl::BwuRouter>,
+    ctk: CancellationToken,
 ) -> Result<(), anyhow::Error> {
     // Sniff the dialect from the first four bytes (see the type-level docs).
     let mut head = [0u8; 4];
@@ -251,14 +256,14 @@ async fn serve_connection(
     if head[0] == 0x00 && head[1] == 0x00 {
         // u32-BE frame lengths: the GmsCore BLE-socket stream.
         debug!("{INNER_NAME}: client speaks u32-framed packets");
-        serve_ble_socket(stream, leftover, advert, sender, tcp_port).await
+        serve_ble_socket(stream, leftover, advert, sender, tcp_port, bwu_router, ctk).await
     } else if head[0] == 0x00 {
         // u16-BE packet lengths around the command protocol.
         debug!("{INNER_NAME}: client speaks length-prefixed command packets");
-        serve_commands(stream, leftover, true, advert, sender, tcp_port).await
+        serve_commands(stream, leftover, true, advert, sender, tcp_port, bwu_router, ctk).await
     } else {
         debug!("{INNER_NAME}: client speaks bare command packets");
-        serve_commands(stream, leftover, false, advert, sender, tcp_port).await
+        serve_commands(stream, leftover, false, advert, sender, tcp_port, bwu_router, ctk).await
     }
 }
 
@@ -275,6 +280,8 @@ async fn serve_ble_socket(
     advert: &[u8],
     sender: Sender<ChannelMessage>,
     tcp_port: u16,
+    bwu_router: Option<crate::hdl::BwuRouter>,
+    ctk: CancellationToken,
 ) -> Result<(), anyhow::Error> {
     loop {
         let Some(msg) = read_frame(&mut stream, &mut leftover).await? else {
@@ -287,7 +294,7 @@ async fn serve_ble_socket(
 
         // Weave-style messages: [00 00 00|service_hash][data].
         if msg.len() >= 3 && (msg[..3] == [0, 0, 0] || msg[..3] == SVC_HASH) {
-            return serve_weave_messages(stream, leftover, Some(msg), sender, tcp_port).await;
+            return serve_weave_messages(stream, leftover, Some(msg), sender, tcp_port, bwu_router, ctk).await;
         }
 
         // Otherwise: a u32-framed BleL2capPacket command.
@@ -322,7 +329,7 @@ async fn serve_ble_socket(
                 // weave-style messages (INTRODUCTION control frame first, then
                 // service-hash-tagged entries) -- not the bare endpoint
                 // channel.
-                return serve_weave_messages(stream, leftover, None, sender, tcp_port).await;
+                return serve_weave_messages(stream, leftover, None, sender, tcp_port, bwu_router, ctk).await;
             }
             other => anyhow::bail!("unsupported framed command {other:?}"),
         }
@@ -346,6 +353,8 @@ async fn serve_weave_messages(
     first_msg: Option<Vec<u8>>,
     sender: Sender<ChannelMessage>,
     tcp_port: u16,
+    bwu_router: Option<crate::hdl::BwuRouter>,
+    ctk: CancellationToken,
 ) -> Result<(), anyhow::Error> {
     let (inbound_side, local) = tokio::io::duplex(64 * 1024);
     let (mut local_rd, mut local_wr) = tokio::io::split(local);
@@ -353,6 +362,8 @@ async fn serve_weave_messages(
         crate::hdl::MigratableStream::Ble(inbound_side),
         sender,
         tcp_port,
+        bwu_router,
+        ctk,
     ));
 
     // Introduce ourselves right away; the phone waits ~4s for this.
@@ -470,6 +481,8 @@ async fn serve_commands(
     advert: &[u8],
     sender: Sender<ChannelMessage>,
     tcp_port: u16,
+    bwu_router: Option<crate::hdl::BwuRouter>,
+    ctk: CancellationToken,
 ) -> Result<(), anyhow::Error> {
     loop {
         let packet: Vec<u8> = if length_prefixed {
@@ -552,6 +565,8 @@ async fn serve_commands(
                     crate::hdl::MigratableStream::L2cap(stream),
                     sender,
                     tcp_port,
+                    bwu_router,
+                    ctk,
                 )
                 .await;
                 return Ok(());
@@ -583,19 +598,40 @@ async fn run_inbound(
     socket: crate::hdl::MigratableStream,
     sender: Sender<ChannelMessage>,
     tcp_port: u16,
+    bwu_router: Option<crate::hdl::BwuRouter>,
+    ctk: CancellationToken,
 ) {
     let mut ir = InboundRequest::new(socket, "ble-l2cap".to_string(), sender);
     ir.set_bwu_tcp_port(tcp_port);
+    if let Some(router) = bwu_router {
+        ir.set_bwu_router(router);
+    }
     loop {
-        if let Err(e) = ir.handle().await {
-            if !matches!(e.downcast_ref(), Some(AppError::NotAnError)) {
-                debug!("{INNER_NAME}: inbound ended: {e}");
+        tokio::select! {
+            _ = ctk.cancelled() => {
+                debug!("{INNER_NAME}: inbound cancelled by shutdown");
+                break;
             }
-            break;
+            r = ir.handle() => {
+                if let Err(e) = r {
+                    if !matches!(e.downcast_ref(), Some(AppError::NotAnError)) {
+                        debug!("{INNER_NAME}: inbound ended: {e}");
+                    }
+                    break;
+                }
+            }
         }
         if ir.take_bwu_pending() || ir.bwu_retry_due() {
-            if let Err(e) = ir.do_bwu().await {
-                warn!("{INNER_NAME}: BWU failed, staying on L2CAP: {e}");
+            tokio::select! {
+                _ = ctk.cancelled() => {
+                    debug!("{INNER_NAME}: BWU cancelled by shutdown");
+                    break;
+                }
+                r = ir.do_bwu() => {
+                    if let Err(e) = r {
+                        warn!("{INNER_NAME}: BWU failed, staying on L2CAP: {e}");
+                    }
+                }
             }
         }
     }

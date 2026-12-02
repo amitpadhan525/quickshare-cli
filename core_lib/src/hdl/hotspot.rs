@@ -10,17 +10,36 @@ use rand::RngExt;
 use tokio::process::Command;
 
 const CON_NAME: &str = "packet-qs-hotspot";
-/// Fixed listener port on the hotspot, so a firewall rule can be added once:
-/// `sudo firewall-cmd --zone=nm-shared --add-port=61812/tcp`
-pub const HOTSPOT_TCP_PORT: u16 = 61812;
+/// Fixed listener port on the hotspot (matches the Quick Share UFW allow rule),
+/// so host firewalls don't drop incoming peer connections.
+pub const HOTSPOT_TCP_PORT: u16 = 45333;
 
-/// A live hotspot; dropping it tears the network down (and NetworkManager
-/// then reconnects the interface to its previous network).
+/// Returns `true` if `dnsmasq` is installed (required by NetworkManager's
+/// `ipv4.method=shared` hotspot mode).
+pub fn has_dnsmasq() -> bool {
+    if std::path::Path::new("/usr/bin/dnsmasq").is_file()
+        || std::path::Path::new("/usr/sbin/dnsmasq").is_file()
+    {
+        return true;
+    }
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path) {
+            if dir.join("dnsmasq").is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A live hotspot; dropping it tears the network down and restores the prior
+/// Wi-Fi connection if one was active.
 pub struct HotspotGuard {
     pub ssid: String,
     pub password: String,
     pub gateway: Ipv4Addr,
     pub frequency: i32,
+    prior: Option<String>,
 }
 
 impl std::fmt::Debug for HotspotGuard {
@@ -40,6 +59,11 @@ impl Drop for HotspotGuard {
         let _ = std::process::Command::new("nmcli")
             .args(["connection", "delete", CON_NAME])
             .output();
+        if let Some(prior) = &self.prior {
+            let _ = std::process::Command::new("nmcli")
+                .args(["connection", "up", prior])
+                .output();
+        }
         info!("Hotspot: '{}' torn down", self.ssid);
     }
 }
@@ -173,11 +197,33 @@ async fn nmcli(args: &[&str]) -> Result<String, anyhow::Error> {
 /// credentials. Single-channel radios are taken off their current network for
 /// the duration; NetworkManager reconnects them after teardown.
 pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
+    if !has_dnsmasq() {
+        anyhow::bail!(
+            "dnsmasq is not installed (required by NetworkManager hotspot; install with: sudo pacman -S dnsmasq)"
+        );
+    }
+
     let devs = nmcli(&["-t", "-f", "DEVICE,TYPE", "device"]).await?;
     let ifname = devs
         .lines()
         .find_map(|l| l.strip_suffix(":wifi").map(str::to_owned))
         .ok_or_else(|| anyhow::anyhow!("no Wi-Fi interface"))?;
+
+    // Remember the current Wi-Fi connection so it can be restored reliably on teardown.
+    let suffix = format!(":{ifname}");
+    let prior = nmcli(&["-t", "-f", "NAME,DEVICE", "connection", "show", "--active"])
+        .await
+        .ok()
+        .and_then(|out| {
+            out.lines().find_map(|l| {
+                let name = l.strip_suffix(suffix.as_str())?;
+                if name == CON_NAME || name == JOIN_CON_NAME {
+                    None
+                } else {
+                    Some(name.to_owned())
+                }
+            })
+        });
 
     // Scoped: ThreadRng is !Send and must not live across an await.
     let (ssid, password) = {
@@ -195,11 +241,17 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
     // Drop any stale instance, then bring the hotspot up. 2.4GHz for reach and
     // because every client supports it.
     let _ = nmcli(&["connection", "delete", CON_NAME]).await;
-    nmcli(&[
+    if let Err(e) = nmcli(&[
         "device", "wifi", "hotspot", "ifname", &ifname, "con-name", CON_NAME, "ssid", &ssid,
         "band", "bg", "password", &password,
     ])
-    .await?;
+    .await
+    {
+        if let Some(p) = &prior {
+            let _ = nmcli(&["connection", "up", p]).await;
+        }
+        return Err(e);
+    }
 
     // Our address on the hotspot (the DHCP gateway) appears once activation
     // completes.
@@ -219,6 +271,9 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
     }
     let Some(gateway) = gateway else {
         let _ = nmcli(&["connection", "delete", CON_NAME]).await;
+        if let Some(p) = &prior {
+            let _ = nmcli(&["connection", "up", p]).await;
+        }
         anyhow::bail!("hotspot came up without an IPv4 gateway");
     };
 
@@ -241,9 +296,7 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
     }
 
     info!(
-        "Hotspot: '{ssid}' up on {ifname}, gateway {gateway}, freq {frequency} MHz. If the phone \
-         joins but can't connect, allow the port once: sudo firewall-cmd --zone=nm-shared \
-         --add-port={HOTSPOT_TCP_PORT}/tcp"
+        "Hotspot: '{ssid}' up on {ifname}, gateway {gateway}, freq {frequency} MHz (port {HOTSPOT_TCP_PORT}/tcp)"
     );
 
     Ok(HotspotGuard {
@@ -251,5 +304,6 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
         password,
         gateway,
         frequency,
+        prior,
     })
 }

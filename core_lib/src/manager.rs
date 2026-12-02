@@ -34,6 +34,8 @@ pub struct TcpServer {
     tcp_listener: TcpListener,
     sender: Sender<ChannelMessage>,
     connect_receiver: Receiver<SendInfo>,
+    #[cfg(all(feature = "experimental", target_os = "linux"))]
+    bwu_router: Option<crate::hdl::BwuRouter>,
 }
 
 impl TcpServer {
@@ -48,7 +50,14 @@ impl TcpServer {
             tcp_listener,
             sender,
             connect_receiver,
+            #[cfg(all(feature = "experimental", target_os = "linux"))]
+            bwu_router: None,
         })
+    }
+
+    #[cfg(all(feature = "experimental", target_os = "linux"))]
+    pub fn set_bwu_router(&mut self, router: crate::hdl::BwuRouter) {
+        self.bwu_router = Some(router);
     }
 
     pub async fn run(&mut self, ctk: CancellationToken) -> Result<(), anyhow::Error> {
@@ -85,18 +94,29 @@ impl TcpServer {
                             trace!("{INNER_NAME}: new client: {remote_addr}");
                             let esender = self.sender.clone();
                             let csender = self.sender.clone();
+                            #[cfg(all(feature = "experimental", target_os = "linux"))]
+                            let bwu_router = self.bwu_router.clone();
 
                             tokio::spawn(async move {
                                 // Detect a Wi-Fi bandwidth-upgrade CLIENT_INTRODUCTION so it can be
-                                // routed to its in-flight BLE session (Milestone A: observe only).
+                                // routed to its in-flight BLE session on the shared port (e.g. 45333).
                                 #[cfg(all(feature = "experimental", target_os = "linux"))]
                                 {
-                                    let mut pbuf = [0u8; 512];
-                                    if let Ok(n) = socket.peek(&mut pbuf).await {
-                                        if let Some(eid) = crate::hdl::peek_client_introduction(&pbuf[..n]) {
-                                            info!("{INNER_NAME}: BWU CLIENT_INTRODUCTION from {remote_addr} (endpoint_id={eid}) — routing TODO");
-                                            return;
+                                    if let Some(eid) = peek_bwu_intro(&socket).await {
+                                        if let Some(router) = &bwu_router {
+                                            match router.route(&eid, socket) {
+                                                Ok(()) => {
+                                                    info!("{INNER_NAME}: routed BWU CLIENT_INTRODUCTION from {remote_addr} (endpoint_id={eid})");
+                                                    return;
+                                                }
+                                                Err(_socket) => {
+                                                    warn!("{INNER_NAME}: BWU CLIENT_INTRODUCTION from {remote_addr} (endpoint_id={eid}) had no active waiter");
+                                                    return;
+                                                }
+                                            }
                                         }
+                                        info!("{INNER_NAME}: BWU CLIENT_INTRODUCTION from {remote_addr} (endpoint_id={eid}) — no router configured");
+                                        return;
                                     }
                                 }
                                 let mut ir = InboundRequest::new(socket, remote_addr.to_string(), csender);
@@ -185,6 +205,10 @@ impl TcpServer {
                 name: si.name,
             },
         );
+        #[cfg(all(feature = "experimental", target_os = "linux"))]
+        if let Some(router) = &self.bwu_router {
+            or.set_bwu_router(router.clone());
+        }
 
         // Send connection request
         or.send_connection_request().await?;
@@ -200,7 +224,7 @@ impl TcpServer {
     /// drives the same outbound handshake over the L2CAP-backed stream.
     #[cfg(all(feature = "experimental", target_os = "linux"))]
     async fn connect_ble(&self, ctk: CancellationToken, si: SendInfo) -> Result<(), anyhow::Error> {
-        use crate::hdl::{dial, scan_once};
+        use crate::hdl::{dial, dial_with_attempts, scan_once};
         use std::time::Duration;
 
         debug!("{INNER_NAME}: BLE send to {:?}", si.name);
@@ -216,7 +240,7 @@ impl TcpServer {
 
         // Wait briefly for any just-cancelled discovery session to finish stopping
         // on BlueZ before opening an L2CAP CoC socket.
-        for _ in 0..20 {
+        for _ in 0..25 {
             if !adapter.is_discovering().await.unwrap_or(false) {
                 break;
             }
@@ -226,8 +250,8 @@ impl TcpServer {
         // The phone rotates its LE address (and PSM) every few minutes, and a
         // scan can still surface the pre-rotation address from BlueZ's cache.
         // If we were just handed a fresh discovery address+PSM, try it directly
-        // first without triggering a second StartDiscovery/StopDiscovery churn;
-        // fall back to fresh scans only if direct dial fails.
+        // with a short 2-attempt probe first (avoiding a 30s stall if stale);
+        // fall back to fresh scans if direct dial fails.
         let mut tried: Vec<bluer::Address> = Vec::new();
         let mut connected = None;
         let mut last_err: Option<anyhow::Error> = None;
@@ -251,7 +275,7 @@ impl TcpServer {
                 },
             };
             debug!("{INNER_NAME}: dialing pre-discovered BLE target {addr} ({addr_type}) psm {psm}");
-            match dial(&adapter, &target).await {
+            match dial_with_attempts(&adapter, &target, 2).await {
                 Ok(stream) => {
                     connected = Some((stream, target.rdi));
                 }
@@ -315,11 +339,13 @@ impl TcpServer {
         // A payload that fits comfortably over BLE never needs a Wi-Fi
         // upgrade: a few bytes of pasted text shouldn't cost a multi-second
         // Wi-Fi Direct join that also drops this machine off its own network.
-        let OutboundPayload::Files(files) = &si.ob;
-        let total_bytes: u64 = files
-            .iter()
-            .filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len()))
-            .sum();
+        let total_bytes: u64 = match &si.ob {
+            OutboundPayload::Files(files) => files
+                .iter()
+                .filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len()))
+                .sum(),
+            OutboundPayload::Text(t) | OutboundPayload::Url(t) => t.len() as u64,
+        };
 
         // The UI knows this transfer by `si.id` (the `ble://<name>` endpoint
         // id) -- a Disconnected report under any other id renders as a
@@ -333,6 +359,9 @@ impl TcpServer {
             si.ob,
             rdi,
         );
+        if let Some(router) = &self.bwu_router {
+            or.set_bwu_router(router.clone());
+        }
         if total_bytes <= SMALL_SEND_BYTES {
             // BLE_L2CAP (10) only: the phone (advertiser) has no Wi-Fi medium
             // in common with us, so it never offers an upgrade.
@@ -403,6 +432,33 @@ impl TcpServer {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(feature = "experimental", target_os = "linux"))]
+async fn peek_bwu_intro(socket: &TcpStream) -> Option<String> {
+    let mut pbuf = [0u8; 1024];
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let n = match tokio::time::timeout(remaining, socket.peek(&mut pbuf)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return None,
+            Ok(Ok(n)) => n,
+        };
+        if n >= 4 {
+            let frame_len = u32::from_be_bytes([pbuf[0], pbuf[1], pbuf[2], pbuf[3]]) as usize;
+            if frame_len == 0 || 4 + frame_len > pbuf.len() {
+                // Not a tiny BWU CLIENT_INTRODUCTION frame; let InboundRequest handle it.
+                return None;
+            }
+            if n >= 4 + frame_len {
+                return crate::hdl::peek_client_introduction(&pbuf[..n]);
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 }
 
