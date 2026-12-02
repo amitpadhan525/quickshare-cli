@@ -1,129 +1,48 @@
 # quickshare-cli
 
-Cross-platform **Quick Share** CLI written in Go for **Linux** and **Windows 11**, compatible with **Android** phones/tablets, **Windows 11 Quick Share**, and other `quickshare-cli` peers over the local Wi-Fi / LAN.
+Cross-platform Linux Quick Share (Nearby Share) CLI and interactive TUI powered by [`ignotusbucius/open-quickshare`](https://github.com/ignotusbucius/open-quickshare) (`rqs_lib` in `core_lib/`).
 
 ## Features
+- **Interactive TUI**: Clickable & keyboard-driven main menu, terminal file manager, live device picker, transfer confirmation, and persistent settings (`~/.config/quickshare/config.json`)
+- **Wi-Fi LAN**: mDNS discovery & TCP transfer (default port `45333`)
+- **Off-LAN BLE Receiver**: `0xFEF3` extended + 17-byte header/PSM, BlueZ GATT Slot-0 + Weave socket, and LE CoC `L2capServer`
+- **Off-LAN BLE Sender**: `0xFE2C` FastInit, `0xFEF3` live scan, and BLE L2CAP client dialer
+- **Bandwidth Upgrade Negotiation**: `WIFI_LAN`, `WIFI_DIRECT` group client/owner, `WIFI_HOTSPOT` SoftAP via `nmcli` (multiplexed onto port `45333` for `ufw` compatibility), plus `UPGRADE_PATH_REQUEST` role switch and BLE fallback
+- **Payloads**: Files/folders (inbound/outbound), Text, URLs, and Wi-Fi credentials (inbound)
 
-- **Native Google Quick Share / Nearby Share wire protocol**:
-  - mDNS discovery (`_FC9F5ED42C8A._tcp.local.`)
-  - UKEY2 P-256 ECDH key exchange + 4-digit PIN verification
-  - Encrypted `SecureMessage` (AES-256-CBC + HMAC-SHA256) transport
-  - Streaming multi-file, directory, plain-text, and URL transfers
-  - Keep-alive loop (`KEEP_ALIVE` every 10s) for large files
-- **QR Code pairing (`quickshare send --qr`)**: displays a `https://quickshare.google/qrcode#key=...` QR code in your terminal so an Android phone/tablet can pair even without BLE advertisements.
-- **Cross-platform static binaries**: builds cleanly for Linux (`amd64`, `arm64`) and Windows 11 (`amd64`).
-
-## Requirements & Scope
-
-- Both devices must be on the **same Wi-Fi / local network** (mDNS UDP port `5353` and dynamic TCP port reachable across your local firewall).
-- When receiving on Android or Windows 11, set Quick Share visibility to **Everyone** (or **Everyone for 10 minutes**), or use `quickshare send --qr` when sending to Android.
-- Apple AirDrop (iOS / iPadOS / macOS AirDrop) uses a different proprietary protocol and is not targeted.
-
-## Installation
-
-### Arch Linux (AUR)
-
+## Build
 ```bash
-yay -S quickshare-cli
-```
-
-### Debian / Ubuntu (APT repository — recommended)
-
-```bash
-curl -fsSL https://amitpadhan525.me/quickshare-cli/quickshare-cli.gpg | sudo tee /usr/share/keyrings/quickshare-cli.gpg >/dev/null
-echo "deb [signed-by=/usr/share/keyrings/quickshare-cli.gpg] https://amitpadhan525.me/quickshare-cli stable main" | sudo tee /etc/apt/sources.list.d/quickshare-cli.list
-sudo apt update
-sudo apt install quickshare-cli
-```
-
-### Debian / Ubuntu (`.deb` file)
-
-Download the `.deb` from [GitHub Releases](https://github.com/amitpadhan525/quickshare-cli/releases) and install:
-
-```bash
-sudo apt install ./quickshare-cli_*_amd64.deb
-```
-
-### Linux AppImage
-
-Download the `.AppImage` from [GitHub Releases](https://github.com/amitpadhan525/quickshare-cli/releases):
-
-```bash
-chmod +x quickshare-cli-*-x86_64.AppImage
-./quickshare-cli-*-x86_64.AppImage
-```
-
-### Build from source
-
-```bash
-git clone https://github.com/amitpadhan525/quickshare-cli.git
-cd quickshare-cli
-go build -o quickshare ./cmd/quickshare
-```
-
-Cross-compile for Linux and Windows 11:
-
-```bash
-make dist
+cargo build --release --bin quickshare
+./target/release/quickshare --help
 ```
 
 ## Usage
-
-### Interactive mode (recommended)
-
-Run without arguments to open the interactive menu (`1. Send`, `2. Receive`, `3. Settings`, `0. Exit`):
-
 ```bash
-quickshare
+# Launch interactive TUI (Send / Receive / Settings)
+./quickshare
+
+# Receive files (Wi-Fi LAN + off-LAN BLE/Hotspot/Direct)
+./quickshare receive -y
+
+# Discover nearby phones/PCs over mDNS + BLE
+./quickshare discover --timeout 8
+
+# Send files, text, or a URL (over LAN or off-LAN via BLE L2CAP + Wi-Fi upgrade)
+./quickshare send ~/file.jpg
+./quickshare send --ble --to "Phone" -y ~/file.jpg
+./quickshare send --text "Meet at 5pm" --to "Phone"
+./quickshare send --url "https://github.com/amitpadhan525/quickshare-cli"
+
+# Manage persistent settings
+./quickshare config show
+./quickshare config set download_dir ~/Downloads
 ```
 
-### Configuration
-
-Persistent configuration is stored at `~/.config/quickshare/config.json` on Linux (or `%AppData%\quickshare\config.json` on Windows 11) and created automatically on first run. Received files default to `~/quickshare` (`/home/<user>/quickshare`).
-
-```bash
-quickshare config show
-quickshare config set download_dir ~/quickshare
-quickshare config set auto_accept true
-```
-
-### Receive files on Linux or Windows 11
-
-```bash
-quickshare receive
-# Custom device name, output directory, or auto-accept:
-quickshare receive --name "My-Win11-PC" --dir ~/quickshare
-quickshare receive --auto-accept --once
-```
-
-### Send files, folders, text, or URLs
-
-```bash
-# Interactive peer selection
-quickshare send photo.jpg document.pdf
-
-# Send directly to a matching peer name or 4-char endpoint ID
-quickshare send --to "Pixel" video.mp4
-
-# Send a folder (collects files inside)
-quickshare send ./vacation-photos/
-
-# Send text or URL
-quickshare send --text "Hello from terminal"
-quickshare send --url "https://example.com"
-
-# Pair via QR code (great when Android isn't broadcasting mDNS yet)
-quickshare send --qr photo.jpg
-```
-
-### Discover nearby Quick Share devices
-
-```bash
-quickshare discover
-```
-
-## Development
-
-```bash
-go test -race -v ./...
-```
+## Off-LAN Hotspot Prerequisites (Linux)
+- `bluez` & `networkmanager` active
+- For PC-hosted Wi-Fi hotspot (large off-LAN receives): `dnsmasq` installed and firewall allowing TCP `45333` + hotspot DHCP (`67/udp`):
+  ```bash
+  sudo pacman -S dnsmasq   # Arch Linux
+  sudo ufw allow 45333/tcp
+  sudo ufw allow in on wlo1 proto udp to any port 67
+  ```

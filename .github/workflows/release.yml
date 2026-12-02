@@ -1,4 +1,4 @@
-name: Release & AUR
+name: Release & Packages
 
 on:
   push:
@@ -9,15 +9,18 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version without leading v (defaults to Makefile VERSION)"
+        description: "Release version without leading v (defaults to cli/Cargo.toml version)"
         required: false
 
 permissions:
   contents: write
   pages: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  release:
+  meta:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -30,11 +33,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
       - name: Determine release version
         id: meta
         run: |
@@ -43,7 +41,7 @@ jobs:
           elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="$(grep '^VERSION' Makefile | awk -F'?=' '{print $2}' | xargs)"
+            VER="$(grep -m1 '^version' cli/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
           fi
           TAG="v${VER}"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
@@ -58,33 +56,128 @@ jobs:
           fi
           echo "should_release=true" >> "$GITHUB_OUTPUT"
 
+  build-amd64:
+    needs: meta
+    if: needs.meta.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler pkg-config libdbus-1-dev
+
       - name: Run tests
-        if: steps.meta.outputs.should_release == 'true'
-        run: |
-          go vet ./...
-          go test -race ./...
+        run: cargo test --workspace --locked
 
-      - name: Build cross-platform binaries
-        if: steps.meta.outputs.should_release == 'true'
-        run: make dist VERSION="${{ steps.meta.outputs.version }}"
+      - name: Build release binary (amd64)
+        run: cargo build --release --locked --bin quickshare
 
-      - name: Package archives
-        if: steps.meta.outputs.should_release == 'true'
+      - name: Upload amd64 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-amd64
+          path: target/release/quickshare
+
+  build-arm64:
+    needs: meta
+    if: needs.meta.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install system dependencies
         run: |
-          VER="${{ steps.meta.outputs.version }}"
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler pkg-config libdbus-1-dev
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+      - name: Build release binary (arm64)
+        run: cargo build --release --locked --bin quickshare
+
+      - name: Upload arm64 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-arm64
+          path: target/release/quickshare
+
+  release:
+    needs: [meta, build-amd64, build-arm64]
+    if: needs.meta.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download binaries
+        run: mkdir -p dist
+
+      - name: Download amd64 binary
+        uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-amd64
+          path: /tmp/bin-amd64
+
+      - name: Download arm64 binary
+        uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-arm64
+          path: /tmp/bin-arm64
+
+      - name: Prepare binaries and archives
+        run: |
+          VER="${{ needs.meta.outputs.version }}"
+          cp /tmp/bin-amd64/quickshare dist/quickshare-linux-amd64
+          cp /tmp/bin-arm64/quickshare dist/quickshare-linux-arm64
+          chmod +x dist/quickshare-linux-amd64 dist/quickshare-linux-arm64
           tar -C dist -czf "dist/quickshare-cli-${VER}-linux-amd64.tar.gz" quickshare-linux-amd64
           tar -C dist -czf "dist/quickshare-cli-${VER}-linux-arm64.tar.gz" quickshare-linux-arm64
-          (cd dist && zip -q "quickshare-cli-${VER}-windows-amd64.zip" quickshare-windows-amd64.exe)
 
-      - name: Build .deb packages
-        if: steps.meta.outputs.should_release == 'true'
+      - name: Build Debian/Ubuntu .deb packages
         run: |
-          make deb VERSION="${{ steps.meta.outputs.version }}"
-          dpkg-deb -I dist/quickshare-cli_*_amd64.deb
-          dpkg-deb -I dist/quickshare-cli_*_arm64.deb
+          VER="${{ needs.meta.outputs.version }}"
+          bash packaging/deb/build-deb.sh "$VER" amd64 dist/quickshare-linux-amd64 "dist/quickshare-cli_${VER}_amd64.deb"
+          bash packaging/deb/build-deb.sh "$VER" arm64 dist/quickshare-linux-arm64 "dist/quickshare-cli_${VER}_arm64.deb"
+          dpkg-deb -I "dist/quickshare-cli_${VER}_amd64.deb"
+          dpkg-deb -I "dist/quickshare-cli_${VER}_arm64.deb"
+
+      - name: Build Fedora/RHEL .rpm packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          VER="${{ needs.meta.outputs.version }}"
+          RPM_VER="${VER//-/.}"
+          bash packaging/rpm/build-rpm.sh "$VER" x86_64 dist/quickshare-linux-amd64 "dist/quickshare-cli-${RPM_VER}-1.x86_64.rpm"
+          bash packaging/rpm/build-rpm.sh "$VER" aarch64 dist/quickshare-linux-arm64 "dist/quickshare-cli-${RPM_VER}-1.aarch64.rpm"
+
+      - name: Build Arch Linux .pkg.tar.zst packages
+        run: |
+          VER="${{ needs.meta.outputs.version }}"
+          PKGVER="${VER//-/.}"
+          docker run --rm -v "$PWD:/work" -w /work archlinux:latest bash -euo pipefail -c "
+            pacman -Sy --noconfirm --needed base-devel zstd
+            bash packaging/arch/build-arch.sh '${VER}' x86_64 dist/quickshare-linux-amd64 'dist/quickshare-cli-${PKGVER}-1-x86_64.pkg.tar.zst'
+            bash packaging/arch/build-arch.sh '${VER}' aarch64 dist/quickshare-linux-arm64 'dist/quickshare-cli-${PKGVER}-1-aarch64.pkg.tar.zst'
+          "
 
       - name: Install appimagetool and AppImage runtimes
-        if: steps.meta.outputs.should_release == 'true'
         run: |
           mkdir -p /tmp/appimage-tools
           curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" -o /tmp/appimage-tools/appimagetool
@@ -93,57 +186,53 @@ jobs:
           chmod +x /tmp/appimage-tools/appimagetool
 
       - name: Build AppImages (x86_64 and aarch64)
-        if: steps.meta.outputs.should_release == 'true'
         run: |
-          VER="${{ steps.meta.outputs.version }}"
+          VER="${{ needs.meta.outputs.version }}"
           APPIMAGETOOL=/tmp/appimage-tools/appimagetool RUNTIME_FILE=/tmp/appimage-tools/runtime-x86_64 \
             bash packaging/appimage/build-appimage.sh "$VER" x86_64 dist/quickshare-linux-amd64 "dist/quickshare-cli-${VER}-x86_64.AppImage"
           APPIMAGETOOL=/tmp/appimage-tools/appimagetool RUNTIME_FILE=/tmp/appimage-tools/runtime-aarch64 \
             bash packaging/appimage/build-appimage.sh "$VER" aarch64 dist/quickshare-linux-arm64 "dist/quickshare-cli-${VER}-aarch64.AppImage"
 
       - name: Generate checksums
-        if: steps.meta.outputs.should_release == 'true'
         run: |
           cd dist
           sha256sum \
             quickshare-linux-amd64 \
             quickshare-linux-arm64 \
-            quickshare-windows-amd64.exe \
             quickshare-cli-*.tar.gz \
-            quickshare-cli-*.zip \
             quickshare-cli_*.deb \
+            quickshare-cli-*.rpm \
+            quickshare-cli-*.pkg.tar.zst \
             quickshare-cli-*.AppImage > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        if: steps.meta.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
+          tag_name: ${{ needs.meta.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: "quickshare-cli ${{ steps.meta.outputs.tag }}"
-          prerelease: ${{ contains(steps.meta.outputs.version, '-') }}
+          name: "quickshare-cli ${{ needs.meta.outputs.tag }}"
+          prerelease: ${{ contains(needs.meta.outputs.version, '-') }}
           generate_release_notes: true
           files: |
             dist/quickshare-linux-amd64
             dist/quickshare-linux-arm64
-            dist/quickshare-windows-amd64.exe
             dist/quickshare-cli-*.tar.gz
-            dist/quickshare-cli-*.zip
             dist/quickshare-cli_*.deb
+            dist/quickshare-cli-*.rpm
+            dist/quickshare-cli-*.pkg.tar.zst
             dist/quickshare-cli-*.AppImage
             dist/SHA256SUMS.txt
 
       - name: Upload .deb artifacts for APT repository
-        if: steps.meta.outputs.should_release == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: deb-packages
           path: dist/quickshare-cli_*.deb
 
   apt:
-    needs: release
-    if: needs.release.outputs.should_release == 'true'
+    needs: [meta, release]
+    if: needs.meta.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout main for packaging scripts
@@ -175,12 +264,12 @@ jobs:
       - name: Update APT repository and sign metadata
         env:
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
-          VER: ${{ needs.release.outputs.version }}
+          VER: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
           if [[ -z "$APT_GPG_PRIVATE_KEY" ]]; then
-            echo "APT_GPG_PRIVATE_KEY secret is not configured; cannot sign APT repository." >&2
-            exit 1
+            echo "APT_GPG_PRIVATE_KEY secret is not configured; skipping APT publish."
+            exit 0
           fi
 
           GNUPGHOME="$(mktemp -d)"
@@ -217,8 +306,8 @@ jobs:
           fi
 
   aur:
-    needs: release
-    if: needs.release.outputs.should_release == 'true'
+    needs: [meta, release]
+    if: needs.meta.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -227,8 +316,8 @@ jobs:
       - name: Publish AUR package
         env:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
-          VER: ${{ needs.release.outputs.version }}
-          TAG: ${{ needs.release.outputs.tag }}
+          VER: ${{ needs.meta.outputs.version }}
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
           set -euo pipefail
           if [[ -z "$AUR_SSH_PRIVATE_KEY" ]]; then

@@ -1,0 +1,29 @@
+[package]
+name = "quickshare"
+version = "0.3.0"
+edition = "2024"
+description = "Cross-platform Quick Share CLI backed by open-quickshare (rqs_lib)"
+
+[[bin]]
+name = "quickshare"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.5", features = ["derive"] }
+crossterm = "0.29"
+dirs-next = { package = "directories", version = "6.0" }
+rqs_lib = { path = "../core_lib" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.43", features = [
+    "macros",
+    "rt-multi-thread",
+    "sync",
+    "time",
+    "signal",
+    "io-std",
+    "io-util",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

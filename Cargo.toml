@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["core_lib", "cli"]
+
+[profile.release]
+lto = true
+opt-level = 3
+codegen-units = 1

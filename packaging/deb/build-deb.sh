@@ -39,12 +39,14 @@ Section: net
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: amitpadhan525 <amitpadhan525@gmail.com>
-Depends: libc6
+Depends: libc6, libdbus-1-3, bluez, network-manager
+Recommends: dnsmasq
 Installed-Size: ${INSTALLED_KB}
 Homepage: https://github.com/amitpadhan525/quickshare-cli
-Description: Cross-platform Quick Share CLI for Linux and Windows 11
- Command-line Quick Share client compatible with Android phones and tablets,
- Windows 11 Quick Share, and Linux peers over local Wi-Fi/LAN.
+Description: Cross-platform Quick Share CLI for Linux
+ Command-line and interactive TUI Quick Share client compatible with Android
+ phones and tablets, Windows 11 Quick Share, and Linux peers over Wi-Fi LAN
+ and off-LAN BLE/Hotspot.
 EOF
 
 mkdir -p "$(dirname "$OUT_DEB")"
@@ -52,7 +54,6 @@ mkdir -p "$(dirname "$OUT_DEB")"
 if command -v dpkg-deb >/dev/null 2>&1; then
   dpkg-deb --build --root-owner-group "$PKG_DIR" "$OUT_DEB"
 else
-  # Fallback using ar + tar + gzip on non-Debian hosts (e.g. Arch Linux)
   printf '2.0\n' > "$WORK_DIR/debian-binary"
   tar --owner=0 --group=0 --numeric-owner -C "$PKG_DIR/DEBIAN" -czf "$WORK_DIR/control.tar.gz" .
   tar --owner=0 --group=0 --numeric-owner -C "$PKG_DIR" --exclude='./DEBIAN' -czf "$WORK_DIR/data.tar.gz" .

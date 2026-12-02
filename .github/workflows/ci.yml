@@ -7,62 +7,66 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  linux:
+  linux-amd64:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Format check
-        run: test -z "$(gofmt -l .)"
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
 
-      - name: Vet
-        run: |
-          go vet ./...
-          GOOS=darwin GOARCH=amd64 go vet ./...
-
-      - name: Test
-        run: go test -race -v ./...
-
-      - name: Build cross-platform binaries
-        run: make dist
-
-      - name: Validate desktop entry, packaging scripts, and .deb packages
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y desktop-file-utils
-          desktop-file-validate packaging/quickshare-cli.desktop
-          bash -n packaging/deb/build-deb.sh packaging/appimage/build-appimage.sh packaging/apt/build-apt-repo.sh packaging/aur/render.sh
-          TMP_AUR="$(mktemp -d)"
-          bash packaging/aur/render.sh 0.2.0-beta.6 deadbeef "$TMP_AUR"
-          rm -rf "$TMP_AUR"
-          make deb
-          dpkg-deb -I dist/quickshare-cli_*_amd64.deb
-          dpkg-deb -c dist/quickshare-cli_*_amd64.deb
-          dpkg-deb -I dist/quickshare-cli_*_arm64.deb
+          sudo apt-get install -y protobuf-compiler pkg-config libdbus-1-dev desktop-file-utils rpm
 
-  windows:
-    runs-on: windows-latest
+      - name: Test workspace
+        run: cargo test --workspace --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked --bin quickshare
+
+      - name: Validate desktop entry and packaging scripts
+        run: |
+          desktop-file-validate packaging/quickshare-cli.desktop
+          bash -n packaging/deb/build-deb.sh packaging/rpm/build-rpm.sh packaging/arch/build-arch.sh packaging/appimage/build-appimage.sh packaging/apt/build-apt-repo.sh packaging/aur/render.sh
+          TMP_AUR="$(mktemp -d)"
+          bash packaging/aur/render.sh 0.3.0 deadbeef "$TMP_AUR"
+          rm -rf "$TMP_AUR"
+          mkdir -p dist
+          bash packaging/deb/build-deb.sh 0.3.0 amd64 target/release/quickshare dist/quickshare-cli_0.3.0_amd64.deb
+          dpkg-deb -I dist/quickshare-cli_0.3.0_amd64.deb
+          dpkg-deb -c dist/quickshare-cli_0.3.0_amd64.deb
+          bash packaging/rpm/build-rpm.sh 0.3.0 x86_64 target/release/quickshare dist/quickshare-cli-0.3.0-1.x86_64.rpm
+          rpm -qip dist/quickshare-cli-0.3.0-1.x86_64.rpm
+
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Vet
-        run: go vet ./...
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
 
-      - name: Test
-        run: go test -v ./...
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler pkg-config libdbus-1-dev
 
-      - name: Build Windows binary
-        run: go build -trimpath -ldflags="-s -w" -o quickshare.exe ./cmd/quickshare
+      - name: Test workspace
+        run: cargo test --workspace --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked --bin quickshare
