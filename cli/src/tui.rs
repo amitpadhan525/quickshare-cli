@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
@@ -105,6 +107,12 @@ fn s_btn(s: &str) -> String {
 fn s_btn_primary(s: &str) -> String {
     format!("\x1b[1;38;5;15;48;5;28m {s} \x1b[0m")
 }
+fn s_dir(s: &str) -> String {
+    format!("\x1b[38;5;39m {s} \x1b[0m")
+}
+fn s_ok_row(s: &str) -> String {
+    format!("\x1b[38;5;42m {s} \x1b[0m")
+}
 fn s_err(s: &str) -> String {
     format!("\x1b[38;5;196m{s}\x1b[0m")
 }
@@ -143,11 +151,81 @@ pub fn human_bytes(n: u64) -> String {
 
 struct TuiGuard;
 
+static TUI_ACTIVE: AtomicBool = AtomicBool::new(false);
+static BUFFERED_LOGS: OnceLock<Mutex<Vec<u8>>> = OnceLock::new();
+
+fn log_buffer() -> &'static Mutex<Vec<u8>> {
+    BUFFERED_LOGS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Returns a `Write` sink for `tracing` that buffers background logs while a
+/// full-screen raw-mode TUI is open so logs never corrupt the alternate screen,
+/// flushing them once `TuiGuard` exits.
+pub fn tui_safe_log_writer() -> TuiSafeWriter {
+    TuiSafeWriter
+}
+
+pub struct TuiSafeWriter;
+
+impl io::Write for TuiSafeWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if TUI_ACTIVE.load(Ordering::SeqCst) {
+            if let Ok(mut b) = log_buffer().lock() {
+                if b.len() < 64 * 1024 {
+                    b.extend_from_slice(buf);
+                }
+            }
+            Ok(buf.len())
+        } else {
+            io::stderr().write(buf)
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if TUI_ACTIVE.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            io::stderr().flush()
+        }
+    }
+}
+
+fn flush_buffered_logs() {
+    if let Ok(mut b) = log_buffer().lock() {
+        if !b.is_empty() {
+            let mut out = io::stderr();
+            let _ = out.write_all(&b);
+            let _ = out.flush();
+            b.clear();
+        }
+    }
+}
+
+pub fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        TUI_ACTIVE.store(false, Ordering::SeqCst);
+        let mut out = io::stdout();
+        let _ = execute!(out, Show, DisableMouseCapture, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+        flush_buffered_logs();
+        prev(info);
+    }));
+}
+
 impl TuiGuard {
     fn enter() -> Result<Self> {
-        enable_raw_mode()?;
+        TUI_ACTIVE.store(true, Ordering::SeqCst);
+        if let Err(e) = enable_raw_mode() {
+            TUI_ACTIVE.store(false, Ordering::SeqCst);
+            return Err(e.into());
+        }
         let mut out = io::stdout();
-        execute!(out, EnterAlternateScreen, EnableMouseCapture, Hide)?;
+        if let Err(e) = execute!(out, EnterAlternateScreen, EnableMouseCapture, Hide) {
+            let _ = disable_raw_mode();
+            TUI_ACTIVE.store(false, Ordering::SeqCst);
+            return Err(e.into());
+        }
         Ok(Self)
     }
 }
@@ -157,6 +235,8 @@ impl Drop for TuiGuard {
         let mut out = io::stdout();
         let _ = execute!(out, Show, DisableMouseCapture, LeaveAlternateScreen);
         let _ = disable_raw_mode();
+        TUI_ACTIVE.store(false, Ordering::SeqCst);
+        flush_buffered_logs();
     }
 }
 
@@ -174,7 +254,7 @@ fn render_screen(lines: &[String]) {
         if idx > 0 {
             let _ = write!(out, "\r\n");
         }
-        let _ = write!(out, "{line}");
+        let _ = write!(out, " {line}");
     }
     let _ = out.flush();
 }
@@ -221,12 +301,12 @@ pub fn select_menu(
 
     loop {
         let (tw, th) = term_size().unwrap_or((80, 24));
-        let max_w = (tw as usize).max(20);
+        let max_w = (tw as usize).saturating_sub(2).max(20);
         let max_h = th as usize;
 
         let mut shown_details: Vec<String> = details.to_vec();
         if max_h > 0 && !shown_details.is_empty() {
-            let avail = max_h.saturating_sub(options.len() + 6).max(1);
+            let avail = max_h.saturating_sub(options.len() + 7).max(1);
             if shown_details.len() > avail {
                 if avail > 1 {
                     let rem = shown_details.len() - (avail - 1);
@@ -243,10 +323,13 @@ pub fn select_menu(
         if !subtitle.is_empty() {
             lines.push(s_sub(&truncate_chars(subtitle, max_w)));
         }
+        lines.push(s_sub(&"─".repeat(max_w.min(72))));
         for d in &shown_details {
-            lines.push(s_normal(&truncate_chars(d, max_w.saturating_sub(2))));
+            lines.push(s_normal(&truncate_chars(d, max_w.saturating_sub(4))));
         }
-        lines.push(String::new());
+        if !shown_details.is_empty() {
+            lines.push(String::new());
+        }
 
         let mut row_map: BTreeMap<u16, usize> = BTreeMap::new();
         for (i, opt) in options.iter().enumerate() {
@@ -255,10 +338,10 @@ pub fn select_menu(
             let prefix = if i == cursor { "▸ " } else { "  " };
             let mut text = format!("{prefix}[{}] {}", opt.key, opt.label);
             if !opt.desc.is_empty() {
-                text.push_str("  ");
+                text.push_str("  ·  ");
                 text.push_str(&opt.desc);
             }
-            let clipped = truncate_chars(&text, max_w.saturating_sub(2));
+            let clipped = truncate_chars(&text, max_w.saturating_sub(4));
             if i == cursor {
                 lines.push(s_active(&clipped));
             } else {
@@ -268,7 +351,7 @@ pub fn select_menu(
 
         lines.push(String::new());
         lines.push(s_sub(&truncate_chars(
-            "Click an option, press its number/key (no Enter needed), or ↑/↓ + Enter.",
+            "Click, press key, or ↑/↓ + Enter · Esc: Back",
             max_w,
         )));
 
@@ -373,7 +456,7 @@ pub fn prompt_text(title: &str, subtitle: &str, placeholder: &str) -> Result<Pro
 
     loop {
         let (tw, _) = term_size().unwrap_or((80, 24));
-        let max_w = (tw as usize).max(20);
+        let max_w = (tw as usize).saturating_sub(2).max(20);
 
         let specs = [
             (" Submit (Enter) ", "submit", true),
@@ -382,7 +465,7 @@ pub fn prompt_text(title: &str, subtitle: &str, placeholder: &str) -> Result<Pro
         ];
         let mut btn_str = String::new();
         let mut hits = Vec::new();
-        let mut x: u16 = 0;
+        let mut x: u16 = 1;
         for (i, (label, action, primary)) in specs.iter().enumerate() {
             if i > 0 {
                 btn_str.push(' ');
@@ -409,19 +492,20 @@ pub fn prompt_text(title: &str, subtitle: &str, placeholder: &str) -> Result<Pro
             format!("{value}▌")
         };
 
-        let lines = vec![
+        let mut lines = vec![
             s_title(&truncate_chars(title, max_w)),
             s_sub(&truncate_chars(subtitle, max_w)),
-            String::new(),
+            s_sub(&"─".repeat(max_w.min(72))),
             format!("> {disp}"),
             String::new(),
-            btn_str,
-            String::new(),
-            s_sub(&truncate_chars(
-                "Press Enter to submit, Esc to go back, Ctrl+C to cancel.",
-                max_w,
-            )),
         ];
+        let btn_row = lines.len() as u16;
+        lines.push(btn_str);
+        lines.push(String::new());
+        lines.push(s_sub(&truncate_chars(
+            "Enter: Submit · Esc: Back · Ctrl+C: Cancel",
+            max_w,
+        )));
         render_screen(&lines);
 
         match event::read()? {
@@ -442,7 +526,7 @@ pub fn prompt_text(title: &str, subtitle: &str, placeholder: &str) -> Result<Pro
                 }
             }
             Event::Mouse(m) => {
-                if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) && m.row == 5 {
+                if matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) && m.row == btn_row {
                     for b in &hits {
                         if m.column >= b.start_x && m.column < b.end_x {
                             return match b.action.as_str() {
@@ -454,6 +538,7 @@ pub fn prompt_text(title: &str, subtitle: &str, placeholder: &str) -> Result<Pro
                     }
                 }
             }
+            Event::Resize(_, _) => {}
             _ => {}
         }
     }
@@ -621,7 +706,7 @@ pub fn pick_files(start_dir: &Path) -> Result<FileManagerAction> {
         }
 
         let (tw, th) = term_size().unwrap_or((80, 24));
-        let max_w = (tw as usize).max(32);
+        let max_w = (tw as usize).saturating_sub(2).max(32);
         let list_h = (th as usize).saturating_sub(6).max(5);
         if cursor < offset {
             offset = cursor;
@@ -632,37 +717,40 @@ pub fn pick_files(start_dir: &Path) -> Result<FileManagerAction> {
 
         let sel_count = selected.len();
         let mut lines = Vec::new();
-        lines.push(s_title(&truncate_chars(
-            "Quick Share — Terminal File Manager",
-            max_w,
-        )));
+        lines.push(s_title(&truncate_chars("Send Files", max_w)));
 
         let loc_label = if places_mode {
-            "Drives & Quick Locations (select to open)".to_string()
+            "Quick Locations".to_string()
         } else {
             format!("Folder: {}", cwd.display())
         };
+        let sel_badge = if sel_count == 0 {
+            String::new()
+        } else {
+            format!("  {}", s_ok(&format!("({sel_count} selected)")))
+        };
         lines.push(format!(
-            "{}  {}",
+            "{}{}",
             s_sub(&truncate_chars(&loc_label, max_w.saturating_sub(18))),
-            s_ok(&format!("[Selected: {sel_count}]"))
+            sel_badge
         ));
 
-        let send_lbl = format!("Send({sel_count})");
+        let send_lbl = if sel_count == 0 {
+            "Send".to_string()
+        } else {
+            format!("Send ({sel_count})")
+        };
         let specs = [
             (send_lbl.as_str(), "send", true),
-            ("..Up", "up", false),
-            ("g:Drives", "places", false),
-            ("Dot", "hidden", false),
-            ("/Find", "filter", false),
-            ("t:Text", "text", false),
-            ("u:URL", "url", false),
-            ("p:Path", "path", false),
-            ("0:Exit", "exit", false),
+            ("Up", "up", false),
+            ("Places", "places", false),
+            ("Text", "text", false),
+            ("URL", "url", false),
+            ("Back", "back", false),
         ];
         let mut toolbar = String::new();
         let mut toolbar_hits = Vec::new();
-        let mut x: u16 = 0;
+        let mut x: u16 = 1;
         for (i, (label, action, primary)) in specs.iter().enumerate() {
             if i > 0 {
                 toolbar.push(' ');
@@ -682,8 +770,9 @@ pub fn pick_files(start_dir: &Path) -> Result<FileManagerAction> {
             toolbar.push_str(&rendered);
             x += w;
         }
+        let toolbar_row = lines.len() as u16;
         lines.push(toolbar);
-        lines.push(s_sub(&"─".repeat(max_w.min(96))));
+        lines.push(s_sub(&"─".repeat(max_w.min(84))));
 
         let mut row_entries: BTreeMap<u16, usize> = BTreeMap::new();
         let end = entries.len().min(offset + list_h);
@@ -698,15 +787,19 @@ pub fn pick_files(start_dir: &Path) -> Result<FileManagerAction> {
                 "[ ]"
             };
             let label = if ent.is_parent {
-                ent.name.clone()
+                if ent.full_path == cwd {
+                    "Quick Locations".to_string()
+                } else {
+                    ".. (Parent folder)".to_string()
+                }
             } else if ent.is_dir {
                 if places_mode {
-                    format!("[LOC] {}", ent.name)
+                    ent.name.clone()
                 } else {
-                    format!("[DIR] {}/", ent.name)
+                    format!("{}/", ent.name)
                 }
             } else {
-                let name_w = max_w.saturating_sub(22).clamp(18, 42);
+                let name_w = max_w.saturating_sub(22).clamp(18, 44);
                 format!(
                     "{:<width$} {:>10}",
                     truncate_chars(&ent.name, name_w),
@@ -714,11 +807,13 @@ pub fn pick_files(start_dir: &Path) -> Result<FileManagerAction> {
                     width = name_w
                 )
             };
-            let line_text = truncate_chars(&format!(" {mark} {label}"), max_w.saturating_sub(2));
+            let line_text = truncate_chars(&format!(" {mark} {label}"), max_w.saturating_sub(4));
             if i == cursor {
                 lines.push(s_active(&line_text));
             } else if selected.contains(&ent.full_path) {
-                lines.push(s_ok(&line_text));
+                lines.push(s_ok_row(&line_text));
+            } else if ent.is_dir {
+                lines.push(s_dir(&line_text));
             } else {
                 lines.push(s_normal(&line_text));
             }
@@ -731,7 +826,7 @@ pub fn pick_files(start_dir: &Path) -> Result<FileManagerAction> {
             lines.push(format!(
                 "{}  {}",
                 s_key(&format!("Filter: {filter}▌")),
-                s_sub("(Enter: keep, Esc: clear)")
+                s_sub("(Enter: apply, Esc: clear)")
             ));
         } else if !status_msg.is_empty() {
             let clipped = truncate_chars(&status_msg, max_w);
@@ -742,19 +837,15 @@ pub fn pick_files(start_dir: &Path) -> Result<FileManagerAction> {
             });
         } else if !filter.is_empty() {
             lines.push(s_sub(&truncate_chars(
-                &format!("Active filter: {filter:?} (Esc to clear)"),
+                &format!("Filter: {filter:?} · Esc to clear"),
                 max_w,
             )));
         } else {
             lines.push(s_sub(&truncate_chars(
-                "Click folder to open, click file to check/uncheck (double-click or Enter to send).",
+                "Enter: Open/Send · Space: Select · /: Filter · .: Hidden · Esc: Back",
                 max_w,
             )));
         }
-        lines.push(s_sub(&truncate_chars(
-            "Space=select  Enter=open/send  s=send  /=filter  .=hidden  t=text  u=url  0=exit",
-            max_w,
-        )));
 
         render_screen(&lines);
 
@@ -915,7 +1006,7 @@ pub fn pick_files(start_dir: &Path) -> Result<FileManagerAction> {
                     }
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
-                    if m.row == 2 {
+                    if m.row == toolbar_row {
                         for b in &toolbar_hits {
                             if m.column >= b.start_x && m.column < b.end_x {
                                 run_action = Some(b.action.clone());
@@ -1048,25 +1139,32 @@ pub fn pick_files(start_dir: &Path) -> Result<FileManagerAction> {
     }
 }
 
-fn transport_label(ei: &EndpointInfo) -> &'static str {
-    if ei.ble_addr.is_some() {
-        "BLE/L2CAP"
-    } else if ei.ip.is_some() {
-        "Wi-Fi"
+fn device_kind_badge(ei: &EndpointInfo) -> &'static str {
+    let dbg = ei
+        .rtype
+        .as_ref()
+        .map(|d| format!("{d:?}"))
+        .unwrap_or_default();
+    if dbg.eq_ignore_ascii_case("Unknown") || dbg.is_empty() {
+        "Device"
+    } else if dbg.eq_ignore_ascii_case("Phone") {
+        "Phone"
+    } else if dbg.eq_ignore_ascii_case("Tablet") {
+        "Tablet"
+    } else if dbg.eq_ignore_ascii_case("Laptop") {
+        "Laptop"
     } else {
-        "Unknown"
+        "Device"
     }
 }
 
-fn target_summary(ei: &EndpointInfo) -> String {
-    if let (Some(addr), Some(psm)) = (&ei.ble_addr, ei.ble_psm) {
-        format!("{addr} PSM #{psm}")
-    } else if let Some(addr) = &ei.ble_addr {
-        addr.clone()
-    } else if let (Some(ip), Some(port)) = (&ei.ip, &ei.port) {
-        format!("{ip}:{port}")
+fn device_connection_badge(ei: &EndpointInfo) -> &'static str {
+    if ei.ble_addr.is_some() {
+        "Nearby · Fast Wi-Fi"
+    } else if ei.ip.is_some() {
+        "Same Wi-Fi"
     } else {
-        ei.id.clone()
+        "Nearby"
     }
 }
 
@@ -1083,32 +1181,50 @@ pub fn pick_device(
     let started = Instant::now();
 
     loop {
-        while let Ok(ei) = disc_rx.try_recv() {
-            if ei.present == Some(false) {
-                continue;
+        let mut updated = false;
+        loop {
+            match disc_rx.try_recv() {
+                Ok(ei) => {
+                    if ei.present == Some(false) {
+                        continue;
+                    }
+                    if let Some(&idx) = seen.get(&ei.id) {
+                        peers[idx] = ei;
+                    } else {
+                        seen.insert(ei.id.clone(), peers.len());
+                        peers.push(ei);
+                        updated = true;
+                    }
+                }
+                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
             }
-            if let Some(&idx) = seen.get(&ei.id) {
-                peers[idx] = ei;
-            } else {
-                seen.insert(ei.id.clone(), peers.len());
-                peers.push(ei);
+        }
+        if updated {
+            peers.sort_by_key(|ei| (ei.ble_addr.is_some(), ei.name.clone().unwrap_or_default()));
+            seen.clear();
+            for (idx, ei) in peers.iter().enumerate() {
+                seen.insert(ei.id.clone(), idx);
             }
         }
 
         let scanning = started.elapsed() < scan_dur;
         let (tw, _) = term_size().unwrap_or((80, 24));
-        let max_w = (tw as usize).max(32);
+        let max_w = (tw as usize).saturating_sub(2).max(32);
 
-        let spin_frames = ["|", "/", "-", "\\"];
+        let spin_frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
         let status = if scanning {
-            s_key(&format!("Scanning {}", spin_frames[spinner_idx % 4]))
+            s_key(&format!(
+                "{} Scanning nearby devices...",
+                spin_frames[spinner_idx % spin_frames.len()]
+            ))
         } else {
-            s_ok("Scan complete")
+            s_ok("Scan finished")
         };
 
         let mut lines = Vec::new();
         lines.push(s_title(&truncate_chars(
-            "Quick Share — Select Target Device",
+            "Select Target Device",
             max_w,
         )));
         lines.push(format!(
@@ -1123,7 +1239,7 @@ pub fn pick_device(
         ];
         let mut toolbar = String::new();
         let mut hits = Vec::new();
-        let mut x: u16 = 0;
+        let mut x: u16 = 1;
         for (i, (label, action)) in specs.iter().enumerate() {
             if i > 0 {
                 toolbar.push(' ');
@@ -1138,19 +1254,20 @@ pub fn pick_device(
             toolbar.push_str(&s_btn(label));
             x += w;
         }
+        let toolbar_row = lines.len() as u16;
         lines.push(toolbar);
-        lines.push(String::new());
+        lines.push(s_sub(&"─".repeat(max_w.min(72))));
 
         let mut row_map: BTreeMap<u16, usize> = BTreeMap::new();
         if peers.is_empty() {
             if scanning {
                 lines.push(s_sub(&truncate_chars(
-                    "  Listening for Quick Share devices... (appear immediately when found)",
+                    "  Make sure Quick Share is open or set to Everyone on the receiving device...",
                     max_w,
                 )));
             } else {
                 lines.push(s_err(&truncate_chars(
-                    "  No Quick Share devices found. Ensure receiver is visible to Everyone, or press [r] to rescan.",
+                    "  No devices found. Set receiving device to Everyone, then press [r] to rescan.",
                     max_w,
                 )));
             }
@@ -1158,22 +1275,17 @@ pub fn pick_device(
             for (i, p) in peers.iter().enumerate() {
                 let row = lines.len() as u16;
                 row_map.insert(row, i);
-                let name = p.name.as_deref().unwrap_or("<hidden>");
-                let rtype = p
-                    .rtype
-                    .as_ref()
-                    .map(|d| format!("{d:?}"))
-                    .unwrap_or_else(|| "Unknown".into());
+                let name = p.name.as_deref().unwrap_or("Unnamed device");
                 let prefix = if i == cursor { "▸ " } else { "  " };
                 let text = truncate_chars(
                     &format!(
-                        "{prefix}[{}] {:<20} [{}] ({rtype}, {})",
+                        "{prefix}[{}] {:<22}  {} · {}",
                         i + 1,
                         name,
-                        transport_label(p),
-                        target_summary(p)
+                        device_kind_badge(p),
+                        device_connection_badge(p),
                     ),
-                    max_w.saturating_sub(2),
+                    max_w.saturating_sub(4),
                 );
                 if i == cursor {
                     lines.push(s_active(&text));
@@ -1185,7 +1297,7 @@ pub fn pick_device(
 
         lines.push(String::new());
         lines.push(s_sub(&truncate_chars(
-            "Click a device or press its number (no Enter). r=rescan b=back 0=exit",
+            "Click a device or press its number to send · r: Rescan · Esc: Back",
             max_w,
         )));
         render_screen(&lines);
@@ -1289,7 +1401,7 @@ pub fn pick_device(
                 }
                 Event::Mouse(m) => match m.kind {
                     MouseEventKind::Down(MouseButton::Left) => {
-                        if m.row == 2 {
+                        if m.row == toolbar_row {
                             for b in &hits {
                                 if m.column >= b.start_x && m.column < b.end_x {
                                     return Ok(match b.action.as_str() {

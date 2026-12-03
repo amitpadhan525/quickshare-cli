@@ -29,6 +29,14 @@ pub struct SendInfo {
     pub ble: bool,
 }
 
+#[derive(Clone)]
+struct OutboundRunner {
+    endpoint_id: [u8; 4],
+    sender: Sender<ChannelMessage>,
+    #[cfg(all(feature = "experimental", target_os = "linux"))]
+    bwu_router: Option<crate::hdl::BwuRouter>,
+}
+
 pub struct TcpServer {
     endpoint_id: [u8; 4],
     tcp_listener: TcpListener,
@@ -73,24 +81,35 @@ impl TcpServer {
                 }
                 Some(i) = self.connect_receiver.recv() => {
                     info!("{INNER_NAME}: connect_receiver: got {:?}", i);
-                    let report_id = i.id.clone();
-                    if let Err(e) = self.connect(cctk, i).await {
-                        error!("{INNER_NAME}: error sending: {}", e);
-                        // Surface the failure -- a click that only dies in the
-                        // log looks like a dead button in the UI.
-                        let _ = self.sender.send(ChannelMessage {
-                            id: report_id,
-                            msg: channel::Message::Client(MessageClient {
-                                kind: TransferKind::Outbound,
-                                state: Some(TransferState::Disconnected),
-                                metadata: Default::default(),
-                            }),
-                        });
-                    }
+                    // Spawn outbound transfers so TcpServer::run keeps servicing
+                    // `tcp_listener.accept()` for hosted BWU upgrades (BwuRouter).
+                    let runner = OutboundRunner {
+                        endpoint_id: self.endpoint_id,
+                        sender: self.sender.clone(),
+                        #[cfg(all(feature = "experimental", target_os = "linux"))]
+                        bwu_router: self.bwu_router.clone(),
+                    };
+                    tokio::spawn(async move {
+                        let report_id = i.id.clone();
+                        if let Err(e) = runner.connect(cctk, i).await {
+                            error!("{INNER_NAME}: error sending: {}", e);
+                            // Surface the failure -- a click that only dies in the
+                            // log looks like a dead button in the UI.
+                            let _ = runner.sender.send(ChannelMessage {
+                                id: report_id,
+                                msg: channel::Message::Client(MessageClient {
+                                    kind: TransferKind::Outbound,
+                                    state: Some(TransferState::Disconnected),
+                                    metadata: Default::default(),
+                                }),
+                            });
+                        }
+                    });
                 }
                 r = self.tcp_listener.accept() => {
                     match r {
                         Ok((socket, remote_addr)) => {
+                            let _ = socket.set_nodelay(true);
                             trace!("{INNER_NAME}: new client: {remote_addr}");
                             let esender = self.sender.clone();
                             let csender = self.sender.clone();
@@ -165,9 +184,10 @@ impl TcpServer {
 
         Ok(())
     }
+}
 
-    /// To be called inside a separate task if we want to handle concurrency
-    pub async fn connect(&self, ctk: CancellationToken, si: SendInfo) -> Result<(), anyhow::Error> {
+impl OutboundRunner {
+    async fn connect(&self, ctk: CancellationToken, si: SendInfo) -> Result<(), anyhow::Error> {
         #[cfg(all(feature = "experimental", target_os = "linux"))]
         if si.ble {
             return self.connect_ble(ctk, si).await;
@@ -187,6 +207,7 @@ impl TcpServer {
                 si.addr
             )
         })??;
+        let _ = socket.set_nodelay(true);
 
         // Wrap in the migratable stream so a bandwidth upgrade can swap the
         // transport even on a direct TCP send (Windows receivers demand the
@@ -267,7 +288,7 @@ impl TcpServer {
             let target = crate::hdl::BleTarget {
                 addr,
                 addr_type,
-                psm,
+                psm: Some(psm),
                 endpoint_id: [0u8; 4],
                 rdi: RemoteDeviceInfo {
                     name: si.name.clone(),

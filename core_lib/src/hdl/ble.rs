@@ -12,6 +12,14 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::{Uuid, uuid};
 
+#[cfg(target_os = "linux")]
+use crate::hdl::receiver_advert_paused;
+
+#[cfg(not(target_os = "linux"))]
+fn receiver_advert_paused() -> bool {
+    false
+}
+
 const SERVICE_UUID_SHARING: Uuid = uuid!("0000fe2c-0000-1000-8000-00805f9b34fb");
 
 const INNER_NAME: &str = "BleListener";
@@ -31,8 +39,8 @@ const INNER_NAME: &str = "BleListener";
 // repeats its 0xFE2C beacon for as long as its share sheet is open, so a short
 // window every few seconds still catches it well within the 10s alert rate
 // limit below.
-const SCAN_WINDOW: Duration = Duration::from_secs(3);
-const SCAN_PAUSE: Duration = Duration::from_secs(7);
+const SCAN_WINDOW: Duration = Duration::from_secs(2);
+const SCAN_PAUSE: Duration = Duration::from_secs(12);
 /// Hard cap on any single D-Bus round-trip. The BLE D-Bus client machinery
 /// wedged silently once, taking the whole stack quiet with it -- an unbounded
 /// await here would freeze the listener loop for good.
@@ -110,8 +118,9 @@ impl BleListener {
 
         let mut last_alert: SystemTime = SystemTime::UNIX_EPOCH;
         let mut scanning = false;
-        // Fires immediately, which opens the first scan window.
-        let mut phase_deadline = Instant::now();
+        // Let ReceiverAdvertiser put 0xFEF3 on the air cleanly before the first
+        // scan window competes for the shared Bluetooth radio.
+        let mut phase_deadline = Instant::now() + Duration::from_secs(4);
 
         loop {
             // While a window is open, wake early every 500ms so a suppressor
@@ -128,7 +137,7 @@ impl BleListener {
                     break;
                 }
                 _ = tokio::time::sleep_until(wake) => {
-                    if scanning && Instant::now() < phase_deadline && !scanning_suppressed() {
+                    if scanning && Instant::now() < phase_deadline && !scanning_suppressed() && !receiver_advert_paused() {
                         // Mid-window early check: nothing changed, keep going.
                         continue;
                     }
@@ -140,7 +149,7 @@ impl BleListener {
                         }
                         scanning = false;
                         phase_deadline = Instant::now() + SCAN_PAUSE;
-                    } else if scanning_suppressed() {
+                    } else if scanning_suppressed() || receiver_advert_paused() {
                         // Something else needs the radio; skip this window.
                         phase_deadline = Instant::now() + SCAN_PAUSE;
                     } else if self.phone_connected().await {

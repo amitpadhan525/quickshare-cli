@@ -27,7 +27,7 @@ impl Default for AppConfig {
             download_dir: default_download_dir(),
             port: 45333,
             auto_accept: false,
-            scan_timeout_seconds: 5,
+            scan_timeout_seconds: 10,
             qr_timeout_seconds: 120,
             save_received_text: false,
             beta_offline_transport: true,
@@ -191,7 +191,7 @@ impl AppConfig {
             self.download_dir = expand_home(&self.download_dir);
         }
         if self.scan_timeout_seconds == 0 {
-            self.scan_timeout_seconds = 5;
+            self.scan_timeout_seconds = 10;
         }
         if self.qr_timeout_seconds == 0 {
             self.qr_timeout_seconds = 120;
@@ -221,6 +221,23 @@ pub fn resolve_config_path(cfg_path_override: Option<&str>) -> Result<PathBuf> {
         return Ok(base.config_dir().join("quickshare").join("config.json"));
     }
     Ok(PathBuf::from("quickshare-config.json"))
+}
+
+pub fn resolve_log_path() -> PathBuf {
+    if let Ok(env) = std::env::var("QUICKSHARE_LOG") {
+        let env = env.trim();
+        if !env.is_empty() {
+            return PathBuf::from(expand_home(env));
+        }
+    }
+    if let Some(base) = dirs_next::BaseDirs::new() {
+        let dir = base
+            .state_dir()
+            .unwrap_or_else(|| base.cache_dir())
+            .join("quickshare");
+        return dir.join("quickshare.log");
+    }
+    std::env::temp_dir().join("quickshare.log")
 }
 
 pub fn default_download_dir() -> String {

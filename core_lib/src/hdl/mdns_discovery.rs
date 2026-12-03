@@ -88,7 +88,13 @@ impl MDnsDiscovery {
 
                                     let ip_port = format!("{ip}:{port}");
                                     let fullname = info.get_fullname().to_string();
-                                    if TcpStream::connect(&ip_port).await.is_ok() {
+                                    let reachable = tokio::time::timeout(
+                                        std::time::Duration::from_secs(2),
+                                        TcpStream::connect(&ip_port),
+                                    )
+                                    .await
+                                    .is_ok_and(|r| r.is_ok());
+                                    if reachable {
                                         let ei = EndpointInfo {
                                             fullname: fullname.clone(),
                                             id: ip_port,

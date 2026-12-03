@@ -399,8 +399,10 @@ async fn serve_weave_messages(
                 if local_wr.write_all(&msg[3..]).await.is_err() {
                     break;
                 }
-                // Acknowledge the received bytes or the phone's sender stalls.
-                stream.write_all(&build_ack_frame(msg.len() - 3)).await?;
+                // Acknowledge the full service-prefixed BLE packet (`[svc_hash][u32][frame]`),
+                // matching GmsCore's own PACKET_ACK `received_size` so its sender window
+                // advances immediately instead of hitting a 2s flow-control stall per frame.
+                stream.write_all(&build_ack_frame(msg.len())).await?;
             } else {
                 debug!(
                     "{INNER_NAME}: frame for foreign service {}",
@@ -601,7 +603,7 @@ async fn run_inbound(
     bwu_router: Option<crate::hdl::BwuRouter>,
     ctk: CancellationToken,
 ) {
-    let mut ir = InboundRequest::new(socket, "ble-l2cap".to_string(), sender);
+    let mut ir = InboundRequest::new(socket, "ble-l2cap".to_string(), sender.clone());
     ir.set_bwu_tcp_port(tcp_port);
     if let Some(router) = bwu_router {
         ir.set_bwu_router(router);
@@ -634,6 +636,22 @@ async fn run_inbound(
                 }
             }
         }
+    }
+    if !matches!(
+        ir.state.state,
+        crate::hdl::TransferState::Initial
+            | crate::hdl::TransferState::Finished
+            | crate::hdl::TransferState::Cancelled
+            | crate::hdl::TransferState::Rejected
+    ) {
+        let _ = sender.send(ChannelMessage {
+            id: ir.state.id.clone(),
+            msg: crate::channel::Message::Client(crate::channel::MessageClient {
+                kind: crate::channel::TransferKind::Inbound,
+                state: Some(crate::hdl::TransferState::Disconnected),
+                metadata: Default::default(),
+            }),
+        });
     }
 }
 

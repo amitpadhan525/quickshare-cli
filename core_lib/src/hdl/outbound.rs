@@ -136,11 +136,11 @@ fn ble_fallback_max_bytes() -> i64 {
 }
 /// How long to wait, after consent, for the phone (advertiser) to offer a Wi-Fi
 /// upgrade path before falling back to sending over BLE.
-const BWU_OFFER_TIMEOUT: Duration = Duration::from_secs(12);
+const BWU_OFFER_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long to wait for the phone's retry offer after declining its first
 /// Wi-Fi Direct/hotspot offer in favour of a possible WIFI_LAN one (Nearby's
 /// BWU manager retries a failed upgrade after a short backoff).
-const BWU_RETRY_WAIT: Duration = Duration::from_secs(15);
+const BWU_RETRY_WAIT: Duration = Duration::from_secs(20);
 /// A single chunk write that blocks this long means the peer stopped reading;
 /// abort cleanly instead of hanging the transfer (and the UI).
 const CHUNK_WRITE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -174,9 +174,12 @@ pub struct OutboundRequest<S = TcpStream> {
     /// Wi-Fi-LAN (the mDNS/TCP send path); a BLE send sets `[Ble, WifiLan]` so
     /// the phone knows the link is BLE and may offer a Wi-Fi upgrade.
     mediums: Vec<i32>,
-    /// A BandwidthUpgradeNegotiation frame that arrived while the state machine
-    /// was mid-handshake; consumed by the upgrade wait after consent.
-    pending_bwu: Option<OfflineFrame>,
+    /// BandwidthUpgradeNegotiation frames that arrived while the state machine
+    /// was mid-handshake; consumed in order by the upgrade wait after consent.
+    pending_bwu: std::collections::VecDeque<OfflineFrame>,
+    /// True once a WIFI_LAN upgrade offer failed, so subsequent Wi-Fi Direct /
+    /// Hotspot offers are accepted without another LAN-preference rejection.
+    bwu_lan_failed: bool,
     /// The peer's OS as reported in its ConnectionResponse. Windows receivers
     /// require the payload over a bandwidth-upgraded channel even when the
     /// initial connection is already TCP, so the upgrade wait runs for them.
@@ -264,7 +267,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
             receiver,
             payload,
             mediums: vec![Medium::WifiLan.into()],
-            pending_bwu: None,
+            pending_bwu: std::collections::VecDeque::new(),
+            bwu_lan_failed: false,
             peer_os: None,
             bwu_declined_direct: false,
             #[cfg(all(feature = "experimental", target_os = "linux"))]
@@ -336,8 +340,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                             }
                         }
                     }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(e) => {
-                        error!("inbound: channel error: {}", e);
+                        error!("outbound: channel error: {}", e);
                     }
                 }
             },
@@ -451,6 +456,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                     medium_role: Some(location_nearby_connections::MediumRole {
                         support_wifi_direct_group_owner: Some(true),
                         support_wifi_hotspot_host: Some(true),
+                        support_wifi_hotspot_client: Some(true),
+                        support_wifi_direct_group_client: Some(true),
                         ..Default::default()
                     }),
                     supported_wifi_direct_auth_types: vec![
@@ -605,7 +612,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                     location_nearby_connections::v1_frame::FrameType::ConnectionResponse.into(),
                 ),
                 connection_response: Some(location_nearby_connections::ConnectionResponseFrame {
-                    status: Some(0),
                     response: Some(
                         location_nearby_connections::connection_response_frame::ResponseStatus::Accept.into(),
                     ),
@@ -698,7 +704,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
         &mut self,
         smsg: &SecureMessage,
     ) -> Result<(), anyhow::Error> {
-        let mut hmac = HmacSha256::new_from_slice(self.state.recv_hmac_key.as_ref().unwrap())?;
+        let hmac_key = self
+            .state
+            .recv_hmac_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing recv hmac key"))?;
+        let mut hmac = HmacSha256::new_from_slice(hmac_key)?;
         hmac.update(&smsg.header_and_body);
         if hmac.verify_slice(&smsg.signature).is_err() {
             return Err(anyhow!("hmac!=signature"));
@@ -706,12 +717,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
 
         let header_and_body = HeaderAndBody::decode(&*smsg.header_and_body)?;
 
+        let iv = header_and_body.header.iv();
+        if iv.len() != 16 {
+            return Err(anyhow!("invalid AES IV length: {}", iv.len()));
+        }
         let msg_data = header_and_body.body;
-        let key = self.state.decrypt_key.as_ref().unwrap();
+        let key = self
+            .state
+            .decrypt_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing decrypt key"))?;
 
         let mut cipher = Cipher::new_256(key[..AES_256_KEY_LEN].try_into()?);
         cipher.set_auto_padding(true);
-        let decrypted = cipher.cbc_decrypt(header_and_body.header.iv(), &msg_data);
+        let decrypted = cipher.cbc_decrypt(iv, &msg_data);
 
         let d2d_msg = DeviceToDeviceMessage::decode(&*decrypted)?;
 
@@ -814,7 +833,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                 // The phone can start the upgrade negotiation while our state
                 // machine is still mid-handshake; stash it for the upgrade wait.
                 debug!("Stashing a BWU frame that arrived mid-handshake");
-                self.pending_bwu = Some(offline.clone());
+                self.pending_bwu.push_back(offline.clone());
             }
             _ => {
                 error!("Unhandled offline frame encrypted: {:?}", offline);
@@ -894,9 +913,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
         &mut self,
         v1_frame: &sharing_nearby::V1Frame,
     ) -> Result<(), anyhow::Error> {
-        if v1_frame.paired_key_encryption.is_none() {
+        let Some(pke) = v1_frame.paired_key_encryption.as_ref() else {
             return Err(anyhow!("Missing required fields"));
-        }
+        };
+        debug!(
+            "peer PairedKeyEncryption: secret_id_hash={}B signed_data={}B optional_signed_data={}B",
+            pke.secret_id_hash.as_ref().map_or(0, |b| b.len()),
+            pke.signed_data.as_ref().map_or(0, |b| b.len()),
+            pke.optional_signed_data.as_ref().map_or(0, |b| b.len()),
+        );
 
         let paired_result = sharing_nearby::Frame {
             version: Some(sharing_nearby::frame::Version::V1.into()),
@@ -1174,16 +1199,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                 return Err(e.into());
             }
         };
-        let mut hmac = HmacSha256::new_from_slice(self.state.recv_hmac_key.as_ref().unwrap())?;
+        let hmac_key = self
+            .state
+            .recv_hmac_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing recv hmac key"))?;
+        let mut hmac = HmacSha256::new_from_slice(hmac_key)?;
         hmac.update(&smsg.header_and_body);
         if hmac.verify_slice(&smsg.signature).is_err() {
             return Err(anyhow!("hmac!=signature"));
         }
         let header_and_body = HeaderAndBody::decode(&*smsg.header_and_body)?;
-        let key = self.state.decrypt_key.as_ref().unwrap();
+        let iv = header_and_body.header.iv();
+        if iv.len() != 16 {
+            return Err(anyhow!("invalid AES IV length: {}", iv.len()));
+        }
+        let key = self
+            .state
+            .decrypt_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing decrypt key"))?;
         let mut cipher = Cipher::new_256(key[..AES_256_KEY_LEN].try_into()?);
         cipher.set_auto_padding(true);
-        let decrypted = cipher.cbc_decrypt(header_and_body.header.iv(), &header_and_body.body);
+        let decrypted = cipher.cbc_decrypt(iv, &header_and_body.body);
         let d2d_msg = DeviceToDeviceMessage::decode(&*decrypted)?;
 
         let seq = self.get_client_seq_inc().await;
@@ -1226,7 +1264,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
         let mut attempts: u8 = 0;
         const MAX_OFFERS: u8 = 4;
         loop {
-            let offline = if let Some(stashed) = self.pending_bwu.take() {
+            let offline = if let Some(stashed) = self.pending_bwu.pop_front() {
                 stashed
             } else {
                 tokio::select! {
@@ -1274,7 +1312,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                                     let timeout = if crate::utils::same_subnet(ip.octets()) {
                                         Duration::from_secs(6)
                                     } else {
-                                        Duration::from_millis(1500)
+                                        Duration::from_secs(3)
                                     };
                                     info!("BWU(send): phone offered WIFI_LAN at {ip}:{port}; connecting");
                                     match tokio::time::timeout(
@@ -1287,6 +1325,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                                             return self.finish_upgrade_over(tcp).await;
                                         }
                                         _ => {
+                                            self.bwu_lan_failed = true;
                                             warn!(
                                                 "BWU(send): couldn't reach WIFI_LAN {ip}:{port}; sending UPGRADE_FAILURE for fallback"
                                             );
@@ -1294,6 +1333,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                                     }
                                 }
                             } else {
+                                self.bwu_lan_failed = true;
                                 info!("BWU(send): WIFI_LAN offer had no usable socket");
                             }
                             if attempts < MAX_OFFERS {
@@ -1326,6 +1366,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                             // shared network → Direct again, taken as-is.
                             // `PACKET_BWU_LAN_PREF=off` disables the dance.
                             if !self.bwu_declined_direct
+                                && !self.bwu_lan_failed
                                 && crate::utils::local_ipv4().is_some()
                                 && !std::env::var("PACKET_BWU_LAN_PREF")
                                     .map(|v| v.eq_ignore_ascii_case("off"))
@@ -1434,14 +1475,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                     let has_wifi_direct = request
                         .map(|r| r.mediums.iter().any(|m| *m == UpMedium::WifiDirect as i32))
                         .unwrap_or(false);
+                    let has_wifi_hotspot = request
+                        .map(|r| r.mediums.iter().any(|m| *m == UpMedium::WifiHotspot as i32))
+                        .unwrap_or(false);
+                    // start_hotspot() brings up a standard WPA2 AP, so prefer
+                    // WifiHotspot whenever the phone allows it (matching inbound).
+                    let use_wifi_direct = has_wifi_direct && !has_wifi_hotspot;
                     let phone_role = request
                         .and_then(|r| r.medium_meta_data.as_ref())
                         .and_then(|m| m.medium_role.as_ref());
                     info!(
-                        "BWU(send): phone requested a role switch (we host); wifi_direct={has_wifi_direct} phone_role={phone_role:?}"
+                        "BWU(send): phone requested a role switch (we host); wifi_direct={has_wifi_direct} wifi_hotspot={has_wifi_hotspot} use_wifi_direct={use_wifi_direct} phone_role={phone_role:?}"
                     );
                     #[cfg(all(feature = "experimental", target_os = "linux"))]
-                    return self.host_wifi_upgrade(has_wifi_direct).await;
+                    return self.host_wifi_upgrade(use_wifi_direct).await;
                     #[cfg(not(all(feature = "experimental", target_os = "linux")))]
                     return Ok(false);
                 }
@@ -1602,6 +1649,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
         // control frames until it is safe to close the prior channel.
         self.drain_prior_channel().await?;
 
+        let _ = tcp.set_nodelay(true);
         if self.socket.upgrade_to_tcp(tcp) {
             if self.bwu_offer_disables_encryption {
                 self.plaintext_channel = true;
@@ -1774,6 +1822,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
         // Drain the BLE channel, then swap the socket to the hosted TCP link.
         self.drain_prior_channel().await?;
 
+        let _ = tcp.set_nodelay(true);
         if self.socket.upgrade_to_tcp(tcp) {
             self.hotspot_guard = Some(guard);
             info!("BWU(send): upgraded to our hosted Wi-Fi; payload continues over TCP");
@@ -1843,9 +1892,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                     if total > cap {
                         warn!(
                             "Payload {total} bytes exceeds pure-BLE limit ({cap} bytes) and Wi-Fi upgrade failed; \
-                             put both devices on the same Wi-Fi or enable hotspot (dnsmasq + ufw 67/udp & 45333/tcp)"
+                             put both devices on the same Wi-Fi (ufw allow 5353/udp) or enable hotspot (dnsmasq + ufw 67/udp & 45333/tcp)"
                         );
-                        self.update_state(|e| e.state = TransferState::Cancelled, true)
+                        self.update_state(|e| e.state = TransferState::Disconnected, true)
                             .await;
                         self.disconnection().await?;
                         return Err(anyhow!(crate::errors::AppError::NotAnError));
@@ -2080,10 +2129,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
                             )
                         };
 
-                        let sending_buffer = buffer[..bytes_read].to_vec();
+                        let mut buffer = buffer;
+                        buffer.truncate(bytes_read);
                         info!(
-                            "> File ready: {bytes_read} bytes && {} && left to send: {} with current offset: {}",
-                            sending_buffer.len(),
+                            "> File ready: {bytes_read} bytes && left to send: {} with current offset: {}",
                             curr_state.total_size - curr_state.bytes_transferred,
                             curr_state.bytes_transferred
                         );
@@ -2113,7 +2162,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
 									payload_chunk: Some(PayloadChunk {
 										offset: Some(curr_state.bytes_transferred),
 										flags: Some(0),
-										body: Some(buffer[..bytes_read].to_vec()),
+										body: Some(buffer),
 										// Sequential chunk index — some receivers
 										// (Windows) reassemble by index, not offset.
 										index: Some((curr_state.bytes_transferred

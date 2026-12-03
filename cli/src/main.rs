@@ -4,7 +4,8 @@ mod tui;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand, ValueEnum};
@@ -13,7 +14,9 @@ use rqs_lib::channel::{ChannelMessage, Message, TransferAction, TransferKind};
 use rqs_lib::hdl::info::{TransferMetadata, TransferPayload, TransferPayloadKind};
 use rqs_lib::{EndpointInfo, OutboundPayload, RQS, SendInfo, TransferState, Visibility};
 use tokio::sync::broadcast;
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Layer};
 use tui::{DevicePickerAction, FileManagerAction, MenuOption, PromptAction, human_bytes};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -91,8 +94,8 @@ enum Command {
         #[arg(long)]
         no_ble_listener: bool,
 
-        /// BLE receiver advertisement layout: dual (default), header (15/17B GATT/PSM), or full
-        #[arg(long, default_value = "dual")]
+        /// BLE receiver advertisement layout: header (default, 15/17B GATT/PSM), dual, or full
+        #[arg(long, default_value = "header")]
         advert_mode: String,
     },
 
@@ -182,26 +185,112 @@ enum ConfigAction {
     },
 }
 
-fn init_logging(verbose: bool) {
-    let filter = if std::env::var("RUST_LOG").is_ok() {
+static LOG_FILE_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+#[derive(Clone)]
+struct LogFileWriter(Arc<Mutex<std::fs::File>>);
+
+struct LogFileGuard<'a>(std::sync::MutexGuard<'a, std::fs::File>);
+
+impl io::Write for LogFileGuard<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogFileWriter {
+    type Writer = LogFileGuard<'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        LogFileGuard(self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+fn log_file_display() -> String {
+    LOG_FILE_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(config::resolve_log_path)
+        .display()
+        .to_string()
+}
+
+fn open_log_file() -> Option<(PathBuf, LogFileWriter)> {
+    const MAX_LOG_BYTES: u64 = 4 * 1024 * 1024;
+    let path = config::resolve_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > MAX_LOG_BYTES {
+            let mut backup = path.as_os_str().to_os_string();
+            backup.push(".1");
+            let _ = std::fs::rename(&path, PathBuf::from(backup));
+        }
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok()?;
+    let _ = LOG_FILE_PATH.set(path.clone());
+    Some((path, LogFileWriter(Arc::new(Mutex::new(file)))))
+}
+
+fn build_console_filter(verbose: bool) -> EnvFilter {
+    if std::env::var("RUST_LOG").is_ok() {
         EnvFilter::builder().from_env_lossy()
     } else if verbose {
         EnvFilter::builder().parse_lossy(
             "INFO,rqs_lib=TRACE,mdns_sd=ERROR,polling=ERROR,neli=ERROR,bluez_async=ERROR,bluer=INFO,btleplug=INFO",
         )
     } else {
-        EnvFilter::builder()
-            .parse_lossy("WARN,mdns_sd=OFF,rqs_lib::hdl::hotspot=INFO,rqs_lib::hdl::blea=INFO")
+        EnvFilter::builder().parse_lossy("OFF")
+    }
+}
+
+fn init_logging(verbose: bool) {
+    let file_level = if verbose {
+        "INFO,rqs_lib=TRACE,quickshare=DEBUG,mdns_sd=WARN,polling=WARN,neli=WARN,bluez_async=WARN,bluer=INFO,btleplug=INFO"
+    } else {
+        "INFO,rqs_lib=DEBUG,quickshare=DEBUG,mdns_sd=WARN,polling=WARN,neli=WARN,bluez_async=WARN,bluer=INFO,btleplug=INFO"
     };
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(verbose)
-        .try_init();
+    let file_filter = EnvFilter::builder().parse_lossy(file_level);
+
+    if let Some((_path, file_writer)) = open_log_file() {
+        let file_layer = tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_target(true)
+            .with_writer(file_writer)
+            .with_filter(file_filter);
+        let console_layer = tracing_subscriber::fmt::layer()
+            .with_target(verbose)
+            .with_writer(tui::tui_safe_log_writer)
+            .with_filter(build_console_filter(verbose));
+        let _ = tracing_subscriber::registry()
+            .with(file_layer)
+            .with(console_layer)
+            .try_init();
+    } else {
+        let console_layer = tracing_subscriber::fmt::layer()
+            .with_target(verbose)
+            .with_writer(tui::tui_safe_log_writer)
+            .with_filter(build_console_filter(verbose));
+        let _ = tracing_subscriber::registry().with(console_layer).try_init();
+    }
 }
 
 fn transport_label(ei: &EndpointInfo) -> String {
     if ei.ble_addr.is_some() {
-        "BLE/L2CAP".to_string()
+        if ei.ble_psm.is_some() {
+            "BLE/L2CAP".to_string()
+        } else {
+            "BLE/GATT".to_string()
+        }
     } else if ei.ip.is_some() {
         "Wi-Fi".to_string()
     } else {
@@ -226,29 +315,137 @@ async fn prompt_line(prompt: &str) -> Result<String> {
     tokio::task::spawn_blocking(move || tui::prompt_line_sync(&p)).await?
 }
 
-fn print_progress(label: &str, ack: u64, total: u64) {
-    let short_label = if label.chars().count() > 24 {
-        let head: String = label.chars().take(21).collect();
-        format!("{head}...")
-    } else {
-        label.to_string()
-    };
-    let line = if total == 0 {
-        format!("  {short_label:<24} 100% ({})", human_bytes(ack))
-    } else {
-        let pct = ((ack as f64) * 100.0 / (total as f64)).min(100.0);
-        const BAR_WIDTH: usize = 24;
-        let filled = ((pct / 100.0) * (BAR_WIDTH as f64)).round() as usize;
-        let filled = filled.min(BAR_WIDTH);
-        let bar = format!("{}{}", "=".repeat(filled), " ".repeat(BAR_WIDTH - filled));
-        format!(
-            "  {short_label:<24} [{bar}] {pct:5.1}% ({} / {})",
-            human_bytes(ack),
-            human_bytes(total)
-        )
-    };
-    print!("\r{line}");
-    io::stdout().flush().ok();
+struct ProgressTracker {
+    started: Option<Instant>,
+    last_draw: Option<Instant>,
+    sample_time: Option<Instant>,
+    sample_bytes: u64,
+    speed_bps: f64,
+    active: bool,
+    last_ack: u64,
+}
+
+impl ProgressTracker {
+    fn new() -> Self {
+        Self {
+            started: None,
+            last_draw: None,
+            sample_time: None,
+            sample_bytes: 0,
+            speed_bps: 0.0,
+            active: false,
+            last_ack: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.started = None;
+        self.last_draw = None;
+        self.sample_time = None;
+        self.sample_bytes = 0;
+        self.speed_bps = 0.0;
+        self.active = false;
+        self.last_ack = 0;
+    }
+
+    fn clear_line(&mut self) {
+        if self.active {
+            println!();
+            self.active = false;
+        }
+    }
+
+    fn update(&mut self, label: &str, ack: u64, total: u64) {
+        let now = Instant::now();
+        if self.started.is_none() {
+            self.started = Some(now);
+            self.sample_time = Some(now);
+            self.sample_bytes = ack;
+        }
+        self.last_ack = ack;
+
+        if let Some(st) = self.sample_time {
+            let dt = now.duration_since(st).as_secs_f64();
+            if dt >= 0.3 && ack >= self.sample_bytes {
+                let inst = (ack - self.sample_bytes) as f64 / dt;
+                self.speed_bps = if self.speed_bps <= 0.0 {
+                    inst
+                } else {
+                    0.35 * inst + 0.65 * self.speed_bps
+                };
+                self.sample_time = Some(now);
+                self.sample_bytes = ack;
+            }
+        }
+        if self.speed_bps <= 0.0 {
+            if let Some(started) = self.started {
+                let elapsed = started.duration_since(started).as_secs_f64().max(now.duration_since(started).as_secs_f64());
+                if elapsed > 0.15 {
+                    self.speed_bps = ack as f64 / elapsed;
+                }
+            }
+        }
+
+        let complete = total > 0 && ack >= total;
+        if !complete
+            && self
+                .last_draw
+                .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(80))
+        {
+            return;
+        }
+        self.last_draw = Some(now);
+
+        let short_label = if label.chars().count() > 22 {
+            let head: String = label.chars().take(19).collect();
+            format!("{head}...")
+        } else {
+            label.to_string()
+        };
+
+        let speed_str = if self.speed_bps > 0.0 {
+            format!("{}/s", human_bytes(self.speed_bps.round() as u64))
+        } else {
+            "--/s".to_string()
+        };
+
+        let line = if total == 0 {
+            format!("  {short_label:<22} 100%  {} · {speed_str}", human_bytes(ack))
+        } else {
+            let pct = ((ack as f64) * 100.0 / (total as f64)).min(100.0);
+            const BAR_WIDTH: usize = 22;
+            let filled = ((pct / 100.0) * (BAR_WIDTH as f64)).round() as usize;
+            let filled = filled.min(BAR_WIDTH);
+            let bar = format!("{}{}", "█".repeat(filled), "░".repeat(BAR_WIDTH - filled));
+            let eta_str = if !complete && self.speed_bps > 1.0 && total > ack {
+                let rem_secs = ((total - ack) as f64 / self.speed_bps).ceil() as u64;
+                format!(" · {:02}:{:02}", rem_secs / 60, rem_secs % 60)
+            } else {
+                String::new()
+            };
+            format!(
+                "  {short_label:<22} [{bar}] {pct:5.1}%  {} / {} · {speed_str}{eta_str}",
+                human_bytes(ack),
+                human_bytes(total),
+            )
+        };
+        print!("\x1b[2K\r{line}");
+        io::stdout().flush().ok();
+        self.active = true;
+    }
+
+    fn finish_summary(&mut self, bytes: u64) -> Option<String> {
+        let started = self.started?;
+        let elapsed = started.elapsed().as_secs_f64().max(0.05);
+        let used_bytes = if bytes > 0 { bytes } else { self.last_ack };
+        let avg_bps = (used_bytes as f64 / elapsed).round() as u64;
+        Some(format!(
+            "{} in {:.1}s ({}/s)",
+            human_bytes(used_bytes),
+            elapsed,
+            human_bytes(avg_bps)
+        ))
+    }
 }
 
 fn format_offer_summary(md: &TransferMetadata) -> Vec<String> {
@@ -434,14 +631,55 @@ async fn run_receive(
     advert_mode: String,
     save_received_text: bool,
 ) -> Result<()> {
-    if no_l2cap {
-        unsafe { std::env::set_var("PACKET_BLE_L2CAP", "off") };
-    }
-    if no_ble_listener {
-        unsafe { std::env::set_var("PACKET_BLE_LISTENER", "off") };
-    }
-    if !advert_mode.eq_ignore_ascii_case("dual") {
-        unsafe { std::env::set_var("PACKET_BLE_ADVERT", advert_mode) };
+    let res = run_receive_inner(
+        name,
+        dir,
+        port,
+        auto_accept,
+        once,
+        visibility,
+        no_l2cap,
+        no_ble_listener,
+        advert_mode,
+        save_received_text,
+    )
+    .await;
+    res.map(|_| ())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_receive_inner(
+    name: Option<String>,
+    dir: Option<PathBuf>,
+    port: Option<u32>,
+    auto_accept: bool,
+    once: bool,
+    visibility: VisibilityArg,
+    no_l2cap: bool,
+    no_ble_listener: bool,
+    advert_mode: String,
+    save_received_text: bool,
+) -> Result<Vec<String>> {
+    unsafe {
+        std::env::remove_var("PACKET_RECEIVER");
+        std::env::remove_var("PACKET_PREFER_BLE");
+        std::env::remove_var("PACKET_BLE_SEND");
+        std::env::remove_var("PACKET_SEND_META");
+        if no_l2cap {
+            std::env::set_var("PACKET_BLE_L2CAP", "off");
+        } else {
+            std::env::remove_var("PACKET_BLE_L2CAP");
+        }
+        if no_ble_listener {
+            std::env::set_var("PACKET_BLE_LISTENER", "off");
+        } else {
+            std::env::remove_var("PACKET_BLE_LISTENER");
+        }
+        if !advert_mode.eq_ignore_ascii_case("header") {
+            std::env::set_var("PACKET_BLE_ADVERT", &advert_mode);
+        } else {
+            std::env::remove_var("PACKET_BLE_ADVERT");
+        }
     }
 
     let out_dir = dir.unwrap_or_else(|| PathBuf::from(config::default_download_dir()));
@@ -459,33 +697,40 @@ async fn run_receive(
     let mut msg_rx = rqs.message_sender.subscribe();
     let msg_tx = rqs.message_sender.clone();
 
-    println!("Quick Share receiver active");
-    println!("  Device Name : {}", rqs.get_device_name());
-    if let Some(p) = rqs.port_number {
-        println!("  TCP Port    : {p} (mDNS + BWU)");
-    }
-    println!("  Bluetooth   : BLE 0xFEF3 + L2CAP/GATT active");
-    println!("  Output Dir  : {}", out_dir.display());
-    println!("Waiting for incoming transfers (press Ctrl+C to stop)...");
+    tracing::info!(
+        "receiver active: name={} port={:?} advert_mode={} dir={}",
+        rqs.get_device_name(),
+        rqs.port_number,
+        advert_mode,
+        out_dir.display()
+    );
+    println!("Quick Share — Ready to Receive");
+    println!("  Device : {}", rqs.get_device_name());
+    println!("  Saving : {}", out_dir.display());
+    println!("Waiting for incoming transfers (Ctrl+C to stop)...");
 
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
 
-    let mut progress_active = false;
+    let mut summary: Vec<String> = Vec::new();
+    let mut progress = ProgressTracker::new();
+    let mut saw_offer = false;
     loop {
         tokio::select! {
             _ = &mut ctrl_c => {
-                if progress_active {
-                    println!();
-                }
-                println!("\nShutting down receiver...");
+                progress.clear_line();
+                println!("\nReceiver stopped.");
+                summary.push("Stopped by user.".to_string());
                 break;
             }
             ev = msg_rx.recv() => {
                 let msg: ChannelMessage = match ev {
                     Ok(m) => m,
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => break,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        summary.push("Session ended.".to_string());
+                        break;
+                    }
                 };
                 let Some(client) = msg.msg.as_client() else { continue };
                 if client.kind != TransferKind::Inbound {
@@ -495,30 +740,28 @@ async fn run_receive(
 
                 match state {
                     TransferState::WaitingForUserConsent => {
-                        if progress_active {
-                            println!();
-                            progress_active = false;
-                        }
+                        saw_offer = true;
+                        progress.clear_line();
+                        progress.reset();
                         let md = client.metadata.as_ref();
                         let sender_name = md
                             .and_then(|m| m.source.as_ref().map(|s| s.name.as_str()))
                             .unwrap_or("Unknown device");
                         let dev_type = md
                             .and_then(|m| m.source.as_ref().map(|s| format!("{:?}", s.device_type)))
-                            .unwrap_or_else(|| "Unknown".to_string());
+                            .unwrap_or_else(|| "Device".to_string());
                         let pin = md.and_then(|m| m.pin_code.as_deref()).unwrap_or("----");
 
                         let summary_lines = md.map(format_offer_summary).unwrap_or_default();
-                        let subtitle = format!("From {sender_name:?} ({dev_type}) | PIN Code: {pin}");
+                        let subtitle = format!("From {sender_name} ({dev_type}) · PIN: {pin}");
 
-                        println!("\nIncoming Quick Share from {sender_name:?} ({dev_type}, id={})", msg.id);
-                        println!("  PIN Code: {pin}");
+                        println!("\nIncoming share from {sender_name} (PIN: {pin})");
                         for line in &summary_lines {
                             println!("  {line}");
                         }
 
                         let accept = if auto_accept {
-                            println!("  Auto-accepting transfer...");
+                            println!("  Auto-accepting...");
                             true
                         } else {
                             let mut details = vec![format!("PIN Code: {pin}")];
@@ -548,29 +791,37 @@ async fn run_receive(
                                     Some(TransferPayload::Files(fs)) if !fs.is_empty() => fs[0].as_str(),
                                     _ => "Receiving",
                                 };
-                                print_progress(label, md.ack_bytes, md.total_bytes);
-                                progress_active = true;
+                                progress.update(label, md.ack_bytes, md.total_bytes);
                             }
                         }
                     }
                     TransferState::Finished => {
-                        if progress_active {
-                            println!();
-                            progress_active = false;
-                        }
+                        progress.clear_line();
+                        let stats = client
+                            .metadata
+                            .as_ref()
+                            .and_then(|m| progress.finish_summary(m.total_bytes));
                         if let Some(md) = &client.metadata {
                             if let Some(paths) = &md.saved_paths {
-                                println!("Transfer complete ({}):", human_bytes(md.total_bytes));
+                                let hdr = match &stats {
+                                    Some(s) => format!("Transfer complete ({s}):"),
+                                    None => format!("Transfer complete ({}):", human_bytes(md.total_bytes)),
+                                };
+                                println!("{hdr}");
+                                summary.push(hdr);
                                 for p in paths {
                                     println!("  Saved: {p}");
+                                    summary.push(format!("Saved: {p}"));
                                 }
                             } else if let Some(TransferPayload::Text(t)) = &md.payload {
                                 println!("Received text:\n{t}");
+                                summary.push(format!("Received text ({} chars)", t.len()));
                                 if save_received_text {
                                     save_text_to_dir(&out_dir, t);
                                 }
                             } else if let Some(TransferPayload::Url(u)) = &md.payload {
                                 println!("Received URL: {u}");
+                                summary.push(format!("Received URL: {u}"));
                                 if save_received_text {
                                     save_text_to_dir(&out_dir, u);
                                 }
@@ -579,32 +830,35 @@ async fn run_receive(
                                 println!("  SSID     : {ssid}");
                                 println!("  Password : {password}");
                                 println!("  Security : {security_type:?}");
+                                summary.push(format!("Received Wi-Fi credentials: {ssid}"));
                             } else {
                                 println!("Transfer complete.");
+                                summary.push("Transfer complete.".to_string());
                             }
                         } else {
                             println!("Transfer complete.");
+                            summary.push("Transfer complete.".to_string());
                         }
                         if once {
                             break;
                         }
                     }
                     TransferState::Rejected => {
-                        if progress_active {
-                            println!();
-                            progress_active = false;
-                        }
-                        println!("Transfer rejected.");
+                        progress.clear_line();
+                        println!("Transfer declined.");
+                        summary.push("Transfer declined.".to_string());
                         if once {
                             break;
                         }
                     }
                     TransferState::Cancelled | TransferState::Disconnected => {
-                        if progress_active {
-                            println!();
-                            progress_active = false;
+                        progress.clear_line();
+                        if matches!(state, TransferState::Disconnected) && !saw_offer {
+                            tracing::debug!("pre-transfer BLE probe disconnected before offer; continuing to listen");
+                            continue;
                         }
-                        println!("Session ended ({state:?}).");
+                        println!("Transfer ended ({state:?}).");
+                        summary.push(format!("Transfer ended ({state:?})."));
                         if once {
                             break;
                         }
@@ -616,7 +870,7 @@ async fn run_receive(
     }
 
     let _ = tokio::time::timeout(Duration::from_secs(6), rqs.stop()).await;
-    Ok(())
+    Ok(summary)
 }
 
 fn save_text_to_dir(out_dir: &Path, content: &str) {
@@ -638,7 +892,7 @@ async fn collect_endpoints(
     print_live: bool,
 ) -> BTreeMap<String, EndpointInfo> {
     let mut map: BTreeMap<String, EndpointInfo> = BTreeMap::new();
-    let deadline = tokio::time::Instant::now() + timeout;
+    let mut deadline = tokio::time::Instant::now() + timeout;
 
     loop {
         let now = tokio::time::Instant::now();
@@ -678,8 +932,17 @@ async fn collect_endpoints(
                         || ei.name.as_deref().unwrap_or("").to_ascii_lowercase().contains(&needle_l);
                     let transport_ok = !prefer_ble || ei.ble_addr.is_some();
                     if matches && transport_ok {
-                        break;
+                        if prefer_ble || ei.ble_addr.is_none() {
+                            break;
+                        }
+                        // Matched over BLE first: wait briefly (up to 2s) in case
+                        // the same device resolves over Wi-Fi mDNS right after.
+                        deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(2));
                     }
+                } else if !print_live && is_new {
+                    // Stop fairly soon once at least one device is found so interactive CLI
+                    // doesn't wait the entire scan timeout while still catching siblings.
+                    deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
                 }
             }
         }
@@ -691,12 +954,16 @@ async fn run_discover(timeout_secs: u64, ble_only: bool, no_ble: bool) -> Result
     unsafe {
         std::env::set_var("PACKET_RECEIVER", "off");
         std::env::set_var("PACKET_BLE_LISTENER", "off");
-    }
-    if ble_only {
-        unsafe { std::env::set_var("PACKET_PREFER_BLE", "on") };
-    }
-    if no_ble {
-        unsafe { std::env::set_var("PACKET_BLE_SEND", "off") };
+        if ble_only {
+            std::env::set_var("PACKET_PREFER_BLE", "on");
+        } else {
+            std::env::remove_var("PACKET_PREFER_BLE");
+        }
+        if no_ble {
+            std::env::set_var("PACKET_BLE_SEND", "off");
+        } else {
+            std::env::remove_var("PACKET_BLE_SEND");
+        }
     }
 
     let mut rqs = RQS::new(Visibility::Invisible, None, None, None);
@@ -746,15 +1013,21 @@ async fn run_send(
     unsafe {
         std::env::set_var("PACKET_RECEIVER", "off");
         std::env::set_var("PACKET_BLE_LISTENER", "off");
-    }
-    if ble {
-        unsafe { std::env::set_var("PACKET_PREFER_BLE", "on") };
-    }
-    if no_ble {
-        unsafe { std::env::set_var("PACKET_BLE_SEND", "off") };
-    }
-    if !send_meta.eq_ignore_ascii_case("auto") {
-        unsafe { std::env::set_var("PACKET_SEND_META", send_meta) };
+        if ble {
+            std::env::set_var("PACKET_PREFER_BLE", "on");
+        } else {
+            std::env::remove_var("PACKET_PREFER_BLE");
+        }
+        if no_ble {
+            std::env::set_var("PACKET_BLE_SEND", "off");
+        } else {
+            std::env::remove_var("PACKET_BLE_SEND");
+        }
+        if !send_meta.eq_ignore_ascii_case("auto") {
+            std::env::set_var("PACKET_SEND_META", send_meta);
+        } else {
+            std::env::remove_var("PACKET_SEND_META");
+        }
     }
 
     let (outbound_payload, summary_label, progress_label) = match spec {
@@ -792,19 +1065,22 @@ async fn run_send(
     let (disc_tx, mut disc_rx) = broadcast::channel(32);
     rqs.discovery(disc_tx)?;
 
-    println!("Scanning for target ({timeout_secs}s) to send {summary_label}...");
+    println!("Scanning for devices ({timeout_secs}s) to send {summary_label}...");
 
-    let scan_window = if to.is_some() {
-        Duration::from_secs(timeout_secs)
-    } else {
-        Duration::from_secs(timeout_secs.min(6))
-    };
+    let scan_window = Duration::from_secs(timeout_secs);
     let found = collect_endpoints(&mut disc_rx, scan_window, to.as_deref(), ble, false).await;
 
     rqs.stop_discovery();
     tokio::time::sleep(Duration::from_millis(350)).await;
 
-    let candidates: Vec<EndpointInfo> = found.into_values().collect();
+    let mut candidates: Vec<EndpointInfo> = found.into_values().collect();
+    candidates.sort_by_key(|ei| {
+        if ble {
+            (ei.ble_addr.is_none(), ei.name.clone().unwrap_or_default())
+        } else {
+            (ei.ble_addr.is_some(), ei.name.clone().unwrap_or_default())
+        }
+    });
     if candidates.is_empty() {
         let _ = tokio::time::timeout(Duration::from_secs(6), rqs.stop()).await;
         return Err(anyhow!(
@@ -832,7 +1108,18 @@ async fn run_send(
                 return Err(anyhow!("no discovered device matching {filter:?}"));
             }
             1 => matches.into_iter().next().unwrap(),
-            _ => pick_from_cli_list(matches).await?,
+            _ => {
+                let wifi_matches: Vec<EndpointInfo> = matches
+                    .iter()
+                    .filter(|ei| ei.ble_addr.is_none())
+                    .cloned()
+                    .collect();
+                if !ble && wifi_matches.len() == 1 {
+                    wifi_matches.into_iter().next().unwrap()
+                } else {
+                    pick_from_cli_list(matches).await?
+                }
+            }
         }
     } else if candidates.len() == 1 {
         let ei = &candidates[0];
@@ -854,12 +1141,18 @@ async fn run_send(
         pick_from_cli_list(candidates).await?
     };
 
-    let result =
-        execute_send_to_target(&rqs, &send_tx, &mut msg_rx, target, outbound_payload, &progress_label)
-            .await;
+    let res = execute_send_to_target(
+        &rqs,
+        &send_tx,
+        &mut msg_rx,
+        target,
+        outbound_payload,
+        &progress_label,
+    )
+    .await;
 
     let _ = tokio::time::timeout(Duration::from_secs(6), rqs.stop()).await;
-    result
+    res.map(|_| ())
 }
 
 async fn pick_from_cli_list(candidates: Vec<EndpointInfo>) -> Result<EndpointInfo> {
@@ -888,23 +1181,25 @@ async fn execute_send_to_target(
     target: EndpointInfo,
     payload: OutboundPayload,
     progress_label: &str,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let target_name = target.name.clone().unwrap_or_else(|| target.id.clone());
     let via_ble = target.ble_addr.is_some();
+    let target_addr = endpoint_target_summary(&target);
     let si = SendInfo {
         id: target.id.clone(),
         name: target_name.clone(),
-        addr: endpoint_target_summary(&target),
+        addr: target_addr.clone(),
         ob: payload,
         ble: via_ble,
     };
 
-    println!(
-        "Connecting to {:?} via {} ({})...",
+    tracing::info!(
+        "outbound connect: name={:?} via={} addr={}",
         target_name,
-        if via_ble { "BLE L2CAP" } else { "Wi-Fi TCP" },
-        endpoint_target_summary(&target)
+        if via_ble { "ble" } else { "wifi" },
+        target_addr
     );
+    println!("Connecting to {target_name:?}...");
     send_tx
         .send(si)
         .await
@@ -914,13 +1209,11 @@ async fn execute_send_to_target(
     tokio::pin!(ctrl_c);
 
     let mut shown_pin = false;
-    let mut progress_active = false;
+    let mut progress = ProgressTracker::new();
     loop {
         tokio::select! {
             _ = &mut ctrl_c => {
-                if progress_active {
-                    println!();
-                }
+                progress.clear_line();
                 return Err(anyhow!("canceled by user"));
             }
             ev = msg_rx.recv() => {
@@ -928,7 +1221,8 @@ async fn execute_send_to_target(
                     Ok(m) => m,
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => {
-                        return Err(anyhow!("session event channel closed"));
+                        progress.clear_line();
+                        return Err(anyhow!("session closed"));
                     }
                 };
                 if msg.id != target.id {
@@ -947,7 +1241,7 @@ async fn execute_send_to_target(
                     | TransferState::WaitingForUserConsent => {
                         if !shown_pin {
                             if let Some(pin) = client.metadata.as_ref().and_then(|m| m.pin_code.as_deref()) {
-                                println!("  PIN Code: {pin} (waiting for recipient consent...)");
+                                println!("  PIN Code: {pin} — Waiting for acceptance...");
                                 shown_pin = true;
                             }
                         }
@@ -955,35 +1249,33 @@ async fn execute_send_to_target(
                     TransferState::SendingFiles => {
                         if let Some(md) = &client.metadata {
                             if md.total_bytes > 0 {
-                                print_progress(progress_label, md.ack_bytes, md.total_bytes);
-                                progress_active = true;
+                                progress.update(progress_label, md.ack_bytes, md.total_bytes);
                             }
                         }
                     }
                     TransferState::Finished => {
-                        if progress_active {
-                            println!();
+                        progress.clear_line();
+                        let stats = client
+                            .metadata
+                            .as_ref()
+                            .and_then(|m| progress.finish_summary(m.total_bytes));
+                        match &stats {
+                            Some(s) => println!("Transfer complete ({s})."),
+                            None => println!("Transfer complete."),
                         }
-                        println!("Transfer complete!");
-                        return Ok(());
+                        return Ok(stats);
                     }
                     TransferState::Rejected => {
-                        if progress_active {
-                            println!();
-                        }
-                        return Err(anyhow!("transfer rejected by recipient"));
+                        progress.clear_line();
+                        return Err(anyhow!("transfer declined by recipient"));
                     }
                     TransferState::Cancelled => {
-                        if progress_active {
-                            println!();
-                        }
+                        progress.clear_line();
                         return Err(anyhow!("transfer canceled"));
                     }
                     TransferState::Disconnected => {
-                        if progress_active {
-                            println!();
-                        }
-                        return Err(anyhow!("transfer failed or disconnected (re-run with -v for protocol trace)"));
+                        progress.clear_line();
+                        return Err(anyhow!("transfer failed or disconnected (log: {})", log_file_display()));
                     }
                     _ => {}
                 }
@@ -994,37 +1286,32 @@ async fn execute_send_to_target(
 
 async fn run_interactive(mut app_cfg: AppConfig, cfg_path: PathBuf) -> Result<()> {
     loop {
-        let beta_tag = if app_cfg.beta_offline_transport {
-            "ON"
-        } else {
-            "OFF"
-        };
         let subtitle = format!(
-            "Device: {} ({}) | Save: {} | Offline BT/BLE: {}",
-            app_cfg.device_name, app_cfg.device_type, app_cfg.download_dir, beta_tag
+            "Device: {} · Saving to: {}",
+            app_cfg.device_name, app_cfg.download_dir
         );
         let opts = vec![
             MenuOption::new(
                 "1",
                 "Send",
-                "Pick files in terminal file manager, then select device",
+                "Choose files, text, or URL to send",
                 "send",
             ),
             MenuOption::new(
                 "2",
                 "Receive",
-                &format!("Accept incoming files into {}", app_cfg.download_dir),
+                &format!("Wait for incoming files ({})", app_cfg.download_dir),
                 "receive",
             ),
             MenuOption::new(
                 "3",
                 "Settings",
-                "Change download folder, device name, port, auto-accept",
+                "Device name, download folder, auto-accept",
                 "settings",
             ),
             MenuOption::new("0", "Exit", "", "exit"),
         ];
-        let title = format!("Quick Share CLI ({VERSION})");
+        let title = format!("Quick Share ({VERSION})");
         let choice = tokio::task::spawn_blocking(move || {
             tui::select_menu(&title, &subtitle, &[], &opts)
         })
@@ -1060,6 +1347,8 @@ async fn interactive_send_flow(app_cfg: &AppConfig) -> Result<bool> {
         unsafe {
             std::env::set_var("PACKET_RECEIVER", "off");
             std::env::set_var("PACKET_BLE_LISTENER", "off");
+            std::env::remove_var("PACKET_PREFER_BLE");
+            std::env::remove_var("PACKET_SEND_META");
             if app_cfg.beta_offline_transport {
                 std::env::remove_var("PACKET_BLE_SEND");
             } else {
@@ -1132,15 +1421,22 @@ async fn interactive_send_flow(app_cfg: &AppConfig) -> Result<bool> {
         .await;
         let _ = tokio::time::timeout(Duration::from_secs(6), rqs.stop()).await;
 
-        let (menu_title, menu_sub) = match &send_res {
-            Ok(()) => (
+        let (menu_title, menu_sub, details) = match &send_res {
+            Ok(Some(stats)) => (
                 "Transfer Complete".to_string(),
-                format!("Sent successfully to {target_name:?}"),
+                format!("Sent to {target_name}"),
+                vec![format!("Summary: {stats}")],
             ),
-            Err(e) => {
-                eprintln!("Transfer failed: {e}");
-                ("Transfer Failed".to_string(), format!("Error: {e}"))
-            }
+            Ok(None) => (
+                "Transfer Complete".to_string(),
+                format!("Sent to {target_name}"),
+                vec![],
+            ),
+            Err(e) => (
+                "Transfer Failed".to_string(),
+                format!("Could not complete transfer to {target_name}"),
+                vec![format!("Reason: {e}")],
+            ),
         };
         let opts = vec![
             MenuOption::new("1", "Send another", "", "again"),
@@ -1148,7 +1444,7 @@ async fn interactive_send_flow(app_cfg: &AppConfig) -> Result<bool> {
             MenuOption::new("0", "Exit", "", "exit"),
         ];
         let next = tokio::task::spawn_blocking(move || {
-            tui::select_menu(&menu_title, &menu_sub, &[], &opts)
+            tui::select_menu(&menu_title, &menu_sub, &details, &opts)
         })
         .await??;
         match next.as_deref() {
@@ -1286,7 +1582,7 @@ async fn choose_send_payload(app_cfg: &AppConfig) -> Result<Option<(OutboundPayl
 async fn interactive_receive_flow(app_cfg: &AppConfig) -> Result<bool> {
     loop {
         println!();
-        let res = run_receive(
+        let res = run_receive_inner(
             Some(app_cfg.device_name.clone()),
             Some(PathBuf::from(&app_cfg.download_dir)),
             Some(app_cfg.port as u32),
@@ -1295,20 +1591,29 @@ async fn interactive_receive_flow(app_cfg: &AppConfig) -> Result<bool> {
             VisibilityArg::Visible,
             false,
             false,
-            "dual".to_string(),
+            "header".to_string(),
             app_cfg.save_received_text,
         )
         .await;
-        if let Err(e) = res {
-            eprintln!("Receive error: {e}");
-        }
+        let (menu_title, menu_sub, details) = match res {
+            Ok(summary) => (
+                "Receive Finished".to_string(),
+                "Choose what to do next".to_string(),
+                summary,
+            ),
+            Err(e) => (
+                "Receive Failed".to_string(),
+                format!("Error: {e}"),
+                vec![format!("Log file: {}", log_file_display())],
+            ),
+        };
         let opts = vec![
             MenuOption::new("1", "Receive another", "", "again"),
             MenuOption::new("2", "Main menu", "", "main"),
             MenuOption::new("0", "Exit", "", "exit"),
         ];
         let next = tokio::task::spawn_blocking(move || {
-            tui::select_menu("Receive Finished", "Choose what to do next", &[], &opts)
+            tui::select_menu(&menu_title, &menu_sub, &details, &opts)
         })
         .await??;
         match next.as_deref() {
@@ -1320,24 +1625,61 @@ async fn interactive_receive_flow(app_cfg: &AppConfig) -> Result<bool> {
 }
 
 async fn interactive_settings_flow(app_cfg: &mut AppConfig, cfg_path: &Path) -> Result<bool> {
+    let mut status_msg: Option<String> = None;
     loop {
-        let subtitle = format!("Config file: {}", cfg_path.display());
+        let subtitle = format!("Config: {}", cfg_path.display());
         let opts = vec![
-            MenuOption::new("1", &format!("download_dir           = {}", app_cfg.download_dir), "", "download_dir"),
-            MenuOption::new("2", &format!("device_name            = {}", app_cfg.device_name), "", "device_name"),
-            MenuOption::new("3", &format!("device_type            = {}", app_cfg.device_type), "", "device_type"),
-            MenuOption::new("4", &format!("port                   = {}", app_cfg.port), "", "port"),
-            MenuOption::new("5", &format!("auto_accept            = {}", app_cfg.auto_accept), "", "auto_accept"),
-            MenuOption::new("6", &format!("scan_timeout_seconds   = {}", app_cfg.scan_timeout_seconds), "", "scan_timeout_seconds"),
-            MenuOption::new("7", &format!("qr_timeout_seconds     = {}", app_cfg.qr_timeout_seconds), "", "qr_timeout_seconds"),
-            MenuOption::new("8", &format!("save_received_text     = {}", app_cfg.save_received_text), "", "save_received_text"),
-            MenuOption::new("9", &format!("beta_offline_transport = {}", app_cfg.beta_offline_transport), "", "beta_offline_transport"),
-            MenuOption::new("v", &format!("verbose                = {}", app_cfg.verbose), "", "verbose"),
+            MenuOption::new(
+                "1",
+                &format!("Device Name         {}", app_cfg.device_name),
+                "",
+                "device_name",
+            ),
+            MenuOption::new(
+                "2",
+                &format!("Download Folder     {}", app_cfg.download_dir),
+                "",
+                "download_dir",
+            ),
+            MenuOption::new(
+                "3",
+                &format!("Device Type         {} (press to cycle)", app_cfg.device_type),
+                "",
+                "device_type",
+            ),
+            MenuOption::new(
+                "4",
+                &format!(
+                    "Auto-Accept         {}",
+                    if app_cfg.auto_accept { "On" } else { "Off" }
+                ),
+                "",
+                "auto_accept",
+            ),
+            MenuOption::new(
+                "5",
+                &format!("Scan Timeout        {}s", app_cfg.scan_timeout_seconds),
+                "",
+                "scan_timeout_seconds",
+            ),
+            MenuOption::new(
+                "6",
+                &format!(
+                    "Save Received Text  {}",
+                    if app_cfg.save_received_text { "On" } else { "Off" }
+                ),
+                "",
+                "save_received_text",
+            ),
             MenuOption::new("0", "Back to main menu", "", "back"),
         ];
+        let mut details = vec![format!("Log file: {}", log_file_display())];
+        if let Some(msg) = status_msg.take() {
+            details.insert(0, msg);
+        }
         let sub_clone = subtitle.clone();
         let sel = tokio::task::spawn_blocking(move || {
-            tui::select_menu("Quick Share Settings", &sub_clone, &[], &opts)
+            tui::select_menu("Settings", &sub_clone, &details, &opts)
         })
         .await??;
         let Some(key) = sel else { return Ok(false) };
@@ -1345,25 +1687,46 @@ async fn interactive_settings_flow(app_cfg: &mut AppConfig, cfg_path: &Path) -> 
             return Ok(false);
         }
 
-        let title = format!("Update Setting: {key}");
+        // Handle toggles and cycles immediately without opening a text input box.
+        let instant_val = match key.as_str() {
+            "auto_accept" => Some(if app_cfg.auto_accept { "false" } else { "true" }),
+            "save_received_text" => Some(if app_cfg.save_received_text { "false" } else { "true" }),
+            "device_type" => Some(match app_cfg.device_type.as_str() {
+                "laptop" => "phone",
+                "phone" => "tablet",
+                _ => "laptop",
+            }),
+            _ => None,
+        };
+        if let Some(val) = instant_val {
+            if let Err(e) = app_cfg.set(&key, val).and_then(|_| app_cfg.save(cfg_path)) {
+                status_msg = Some(format!("Error: {e}"));
+            } else {
+                status_msg = Some(format!("Updated {key} = {val}"));
+            }
+            continue;
+        }
+
+        let title = match key.as_str() {
+            "device_name" => "Device Name",
+            "download_dir" => "Download Folder",
+            "scan_timeout_seconds" => "Scan Timeout (seconds)",
+            _ => "Update Setting",
+        };
         let sub_clone = subtitle.clone();
         let prompt_res = tokio::task::spawn_blocking(move || {
-            tui::prompt_text(&title, &sub_clone, "Enter new value...")
+            tui::prompt_text(title, &sub_clone, "Enter new value...")
         })
         .await??;
         match prompt_res {
             PromptAction::Exit => return Ok(true),
             PromptAction::Back => continue,
             PromptAction::Submit(val) => {
-                if let Err(e) = app_cfg.set(&key, &val) {
-                    eprintln!("Invalid value: {e}");
-                    continue;
+                if let Err(e) = app_cfg.set(&key, &val).and_then(|_| app_cfg.save(cfg_path)) {
+                    status_msg = Some(format!("Error: {e}"));
+                } else {
+                    status_msg = Some(format!("Saved {key}."));
                 }
-                if let Err(e) = app_cfg.save(cfg_path) {
-                    eprintln!("Failed to save config: {e}");
-                    continue;
-                }
-                println!("Saved {key}.");
             }
         }
     }
@@ -1400,6 +1763,7 @@ fn run_config_cmd(action: Option<ConfigAction>, cfg_override: Option<&str>) -> R
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    tui::install_panic_hook();
     let cli = Cli::parse();
     let (app_cfg, cfg_path) = match AppConfig::load_or_create(cli.config.as_deref()) {
         Ok(res) => res,
@@ -1411,7 +1775,19 @@ async fn main() -> Result<()> {
             )
         }
     };
-    init_logging(cli.verbose || app_cfg.verbose);
+    init_logging(cli.verbose);
+    tracing::info!(
+        "=== quickshare {} started (cmd={}, log={}) ===",
+        VERSION,
+        cli.command.as_ref().map(|c| match c {
+            Command::Receive { .. } => "receive",
+            Command::Discover { .. } => "discover",
+            Command::Send { .. } => "send",
+            Command::Config { .. } => "config",
+            Command::Version => "version",
+        }).unwrap_or("interactive"),
+        log_file_display()
+    );
 
     match cli.command {
         None => run_interactive(app_cfg, cfg_path).await,

@@ -195,6 +195,8 @@ pub struct InboundRequest<S = TcpStream> {
     plaintext_channel: bool,
     /// Avoid repeating the missing-dnsmasq warning on retries.
     warned_no_dnsmasq: bool,
+    /// Rate-limits progress broadcasts during high-speed transfers.
+    last_progress_emit: Option<tokio::time::Instant>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
@@ -230,6 +232,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
             bwu_router: None,
             plaintext_channel: false,
             warned_no_dnsmasq: false,
+            last_progress_emit: None,
         }
     }
 
@@ -407,16 +410,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
             return Ok(OfflineFrame::decode(data)?);
         }
         let smsg = SecureMessage::decode(data)?;
-        let mut hmac = HmacSha256::new_from_slice(self.state.recv_hmac_key.as_ref().unwrap())?;
+        let hmac_key = self
+            .state
+            .recv_hmac_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing recv hmac key"))?;
+        let mut hmac = HmacSha256::new_from_slice(hmac_key)?;
         hmac.update(&smsg.header_and_body);
         if hmac.verify_slice(&smsg.signature).is_err() {
             return Err(anyhow!("hmac!=signature"));
         }
         let header_and_body = HeaderAndBody::decode(&*smsg.header_and_body)?;
-        let key = self.state.decrypt_key.as_ref().unwrap();
+        let iv = header_and_body.header.iv();
+        if iv.len() != 16 {
+            return Err(anyhow!("invalid AES IV length: {}", iv.len()));
+        }
+        let key = self
+            .state
+            .decrypt_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing decrypt key"))?;
         let mut cipher = Cipher::new_256(key[..AES_256_KEY_LEN].try_into()?);
         cipher.set_auto_padding(true);
-        let decrypted = cipher.cbc_decrypt(header_and_body.header.iv(), &header_and_body.body);
+        let decrypted = cipher.cbc_decrypt(iv, &header_and_body.body);
         let d2d_msg = DeviceToDeviceMessage::decode(&*decrypted)?;
 
         let seq = self.get_client_seq_inc().await;
@@ -489,6 +505,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
             i = self.receiver.recv() => {
                 match i {
                     Ok(channel_msg) => self.handle_channel_msg(channel_msg).await?,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(e) => {
                         error!("inbound: channel error: {}", e);
                     }
@@ -589,7 +606,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
                     let offline = location_nearby_connections::OfflineFrame::decode(&*frame_data)?;
                     self.process_offline_frame(offline).await?;
                 } else {
-                    debug!("Handling SecureMessage frame");
+                    trace!("Handling SecureMessage frame");
                     let smsg = SecureMessage::decode(&*frame_data)?;
                     self.decrypt_and_process_secure_message(&smsg).await?;
                 }
@@ -869,7 +886,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
         &mut self,
         smsg: &SecureMessage,
     ) -> Result<(), anyhow::Error> {
-        let mut hmac = HmacSha256::new_from_slice(self.state.recv_hmac_key.as_ref().unwrap())?;
+        let hmac_key = self
+            .state
+            .recv_hmac_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing recv hmac key"))?;
+        let mut hmac = HmacSha256::new_from_slice(hmac_key)?;
         hmac.update(&smsg.header_and_body);
         if hmac.verify_slice(&smsg.signature).is_err() {
             return Err(anyhow!("hmac!=signature"));
@@ -877,12 +899,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
 
         let header_and_body = HeaderAndBody::decode(&*smsg.header_and_body)?;
 
+        let iv = header_and_body.header.iv();
+        if iv.len() != 16 {
+            return Err(anyhow!("invalid AES IV length: {}", iv.len()));
+        }
         let msg_data = header_and_body.body;
-        let key = self.state.decrypt_key.as_ref().unwrap();
+        let key = self
+            .state
+            .decrypt_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing decrypt key"))?;
 
         let mut cipher = Cipher::new_256(key[..AES_256_KEY_LEN].try_into()?);
         cipher.set_auto_padding(true);
-        let decrypted = cipher.cbc_decrypt(header_and_body.header.iv(), &msg_data);
+        let decrypted = cipher.cbc_decrypt(iv, &msg_data);
 
         let d2d_msg = DeviceToDeviceMessage::decode(&*decrypted)?;
 
@@ -907,7 +937,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
             .v1
             .as_ref()
             .ok_or_else(|| anyhow!("Missing required fields"))?;
-        debug!(
+        trace!(
             "inbound frame: type={:?} (raw={:?})",
             v1_frame.r#type(),
             v1_frame.r#type
@@ -932,7 +962,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
                 // Interop forensics: a working peer's exact chunk shape is the
                 // template for our own sender (Windows is stricter than
                 // Android about these fields).
-                debug!(
+                trace!(
                     "payload frame: id={} type={:?} total_size={:?} name={:?} sensitive={:?} parent={:?} | chunk offset={:?} index={:?} flags={:?} body_len={}",
                     header.id(),
                     header.r#type(),
@@ -959,10 +989,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
                         info!("Processing PayloadType::Bytes");
                         let payload_id = header.id();
 
-                        if header.total_size() > SANE_FRAME_LENGTH.into() {
+                        if header.total_size() < 0
+                            || header.total_size() > SANE_FRAME_LENGTH.into()
+                        {
                             self.state.payload_buffers.remove(&payload_id);
                             return Err(anyhow!(
-                                "Payload too large: {} bytes",
+                                "Invalid or oversized Bytes payload size: {}",
                                 header.total_size()
                             ));
                         }
@@ -1104,7 +1136,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
                         }
                     }
                     payload_header::PayloadType::File => {
-                        info!("Processing PayloadType::File");
+                        trace!("Processing PayloadType::File");
                         let payload_id = header.id();
 
                         let file_internal = self
@@ -1134,12 +1166,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
                         }
 
                         if !chunk.body().is_empty() {
-                            file_internal
-                                .file
-                                .as_ref()
-                                .unwrap()
-                                .write_all_at(chunk.body(), current_offset as u64)?;
+                            let Some(file) = file_internal.file.as_ref() else {
+                                return Err(anyhow!(
+                                    "Received file chunk for payload {} before transfer was accepted",
+                                    payload_id
+                                ));
+                            };
+                            file.write_all_at(chunk.body(), current_offset as u64)?;
                             file_internal.bytes_transferred += chunk_size as i64;
+                            let file_done =
+                                file_internal.bytes_transferred >= file_internal.total_size;
+                            let now = tokio::time::Instant::now();
+                            let inform = file_done
+                                || self.last_progress_emit.is_none_or(|t| {
+                                    now.duration_since(t) >= Duration::from_millis(50)
+                                });
+                            if inform {
+                                self.last_progress_emit = Some(now);
+                            }
 
                             self.update_state(
                                 |e| {
@@ -1147,7 +1191,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
                                         tmd.ack_bytes += chunk_size as u64;
                                     }
                                 },
-                                true,
+                                inform,
                             )
                             .await;
                         } else if (chunk.flags() & 1) == 1 {
@@ -1401,22 +1445,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
                         // ...
                         let incremented_file_path = {
                             let file_path = PathBuf::from(&resolved_name);
-
-                            let incremented_file_stem = format!(
-                                "{} ({counter})",
-                                file_path
-                                    .file_stem()
-                                    .and_then(|it| it.to_str())
-                                    .expect("Must be UTF-8 since Path is derived from String"),
-                            );
-
-                            let incremented_file_path =
-                                file_path.with_file_name(incremented_file_stem);
-
-                            file_path
-                                .extension()
-                                .map(|it| incremented_file_path.with_extension(it))
-                                .unwrap_or_else(|| incremented_file_path)
+                            let stem = file_path
+                                .file_stem()
+                                .and_then(|it| it.to_str())
+                                .unwrap_or(&resolved_name);
+                            let name = match file_path.extension().and_then(|it| it.to_str()) {
+                                Some(ext) if !ext.is_empty() => {
+                                    format!("{stem} ({counter}).{ext}")
+                                }
+                                _ => format!("{stem} ({counter})"),
+                            };
+                            PathBuf::from(name)
                         };
 
                         dest.push(incremented_file_path);
@@ -1682,14 +1721,28 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
             .ok_or_else(|| anyhow!("Missing required fields"))?;
 
         let peer_key = p256_public_key(&peer_p256_key.x, &peer_p256_key.y)?;
-        let priv_key = self.state.private_key.as_ref().unwrap();
+        let priv_key = self
+            .state
+            .private_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing UKEY2 private key"))?;
 
         let dhs = diffie_hellman(priv_key.to_nonzero_scalar(), peer_key.as_affine());
         let derived_secret = Sha256::digest(dhs.raw_secret_bytes());
 
         let mut ukey_info: Vec<u8> = vec![];
-        ukey_info.extend_from_slice(self.state.client_init_msg_data.as_ref().unwrap());
-        ukey_info.extend_from_slice(self.state.server_init_data.as_ref().unwrap());
+        ukey_info.extend_from_slice(
+            self.state
+                .client_init_msg_data
+                .as_ref()
+                .ok_or_else(|| anyhow!("missing UKEY2 client_init data"))?,
+        );
+        ukey_info.extend_from_slice(
+            self.state
+                .server_init_data
+                .as_ref()
+                .ok_or_else(|| anyhow!("missing UKEY2 server_init data"))?,
+        );
 
         let auth_label = "UKEY2 v1 auth".as_bytes();
         let next_label = "UKEY2 v1 next".as_bytes();
@@ -1825,11 +1878,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
             message: Some(frame.encode_to_vec()),
         };
 
-        let key = self.state.encrypt_key.as_ref().unwrap();
+        let key = self
+            .state
+            .encrypt_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing encrypt key"))?;
         let msg_data = d2d_msg.encode_to_vec();
         let iv = gen_random(16);
 
-        let mut cipher = Cipher::new_256(&key[..AES_256_KEY_LEN].try_into().unwrap());
+        let mut cipher = Cipher::new_256(key[..AES_256_KEY_LEN].try_into()?);
         cipher.set_auto_padding(true);
         let encrypted = cipher.cbc_encrypt(&iv, &msg_data);
 
@@ -1850,7 +1907,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
             },
         };
 
-        let mut hmac = HmacSha256::new_from_slice(self.state.send_hmac_key.as_ref().unwrap())?;
+        let send_hmac_key = self
+            .state
+            .send_hmac_key
+            .as_ref()
+            .ok_or_else(|| anyhow!("missing send hmac key"))?;
+        let mut hmac = HmacSha256::new_from_slice(send_hmac_key)?;
         hmac.update(&hb.encode_to_vec());
         let result = hmac.finalize();
 
@@ -2192,9 +2254,9 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         self.send_upgrade_path_available(port).await?;
 
         let lan_wait = if self.post_accept_lan_tries > 0 {
-            Duration::from_secs(5)
+            Duration::from_secs(4)
         } else {
-            Duration::from_secs(8)
+            Duration::from_secs(5)
         };
         let Some(mut tcp) = self
             .wait_for_bwu_tcp(listener, waiter, lan_wait, "lan")
@@ -2208,7 +2270,9 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         };
 
         // Plaintext CLIENT_INTRODUCTION → CLIENT_INTRODUCTION_ACK on the new socket.
-        let intro = read_frame_from(&mut tcp).await?;
+        let intro = tokio::time::timeout(Duration::from_secs(5), read_frame_from(&mut tcp))
+            .await
+            .map_err(|_| anyhow!("BWU(lan): timed out waiting for CLIENT_INTRODUCTION"))??;
         if let Ok(f) = OfflineFrame::decode(&*intro) {
             debug!(
                 "BWU: TCP intro frame type={:?}",
@@ -2222,6 +2286,7 @@ impl InboundRequest<crate::hdl::MigratableStream> {
 
         // Swap to the TCP channel; dropping MigratableStream::Ble signals the
         // L2CAP weave bridge to send SOCKET_CTRL_DISCONNECTION and close cleanly.
+        let _ = tcp.set_nodelay(true);
         self.socket = crate::hdl::MigratableStream::Tcp(tcp);
         info!("BWU: upgraded to Wi-Fi-LAN; payload continues over TCP");
         let _ = self.send_keepalive(false).await;
@@ -2364,6 +2429,7 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         if disables_enc {
             self.plaintext_channel = true;
         }
+        let _ = tcp.set_nodelay(true);
         self.socket = crate::hdl::MigratableStream::Tcp(tcp);
         info!("BWU: upgraded via peer-hosted Wi-Fi '{ssid}'; payload continues over TCP");
         let _ = self.send_keepalive(false).await;
@@ -2439,7 +2505,9 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         };
 
         // Plaintext CLIENT_INTRODUCTION → CLIENT_INTRODUCTION_ACK on the new socket.
-        let intro = read_frame_from(&mut tcp).await?;
+        let intro = tokio::time::timeout(Duration::from_secs(5), read_frame_from(&mut tcp))
+            .await
+            .map_err(|_| anyhow!("BWU(hotspot): timed out waiting for CLIENT_INTRODUCTION"))??;
         if let Ok(f) = OfflineFrame::decode(&*intro) {
             debug!(
                 "BWU: hotspot intro frame type={:?}",
@@ -2452,6 +2520,7 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         self.drain_prior_channel().await?;
 
         self.hotspot_guard = Some(guard);
+        let _ = tcp.set_nodelay(true);
         self.socket = crate::hdl::MigratableStream::Tcp(tcp);
         info!("BWU: upgraded to our hosted hotspot; payload continues over TCP");
         // Announce ourselves on the new channel (both sides restart keep-alives
@@ -2459,5 +2528,140 @@ impl InboundRequest<crate::hdl::MigratableStream> {
         // receiver's traffic before resuming the payload.
         let _ = self.send_keepalive(false).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::channel::{Message, TransferAction, TransferKind};
+    use crate::hdl::{InboundRequest, OutboundPayload, OutboundRequest, TransferState};
+    use crate::utils::{DeviceType, RemoteDeviceInfo};
+    use tokio::sync::broadcast;
+
+    #[tokio::test]
+    async fn inbound_receives_long_filename_and_completes() {
+        let dir = std::env::temp_dir().join(format!(
+            "qs_inbound_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src_name = "The Odyssey (2026) (Hindi DD5.1-224Kbps _ English DD5.1-192Kbps) Dual Audio Hollywood Movie IMAX BluRay HD 1080p ESub.mkv";
+        let src_path = dir.join(src_name);
+        let dst_dir = dir.join("out");
+        std::fs::create_dir_all(&dst_dir).unwrap();
+        // Pre-create destination so the collision-renaming loop also runs.
+        std::fs::write(dst_dir.join(src_name), b"existing").unwrap();
+        let payload_data = vec![0x5au8; 256 * 1024];
+        std::fs::write(&src_path, &payload_data).unwrap();
+        crate::CUSTOM_DOWNLOAD.write().unwrap().replace(dst_dir.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx_stream, rx_res) =
+            tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
+        let tx_stream = tx_stream.unwrap();
+        let (rx_stream, _) = rx_res.unwrap();
+        let (tx, mut rx_events) = broadcast::channel(512);
+
+        let mut ir = InboundRequest::new(rx_stream, "test-in".to_string(), tx.clone());
+        let rx_task = tokio::spawn(async move {
+            loop {
+                match ir.handle().await {
+                    Ok(()) => {}
+                    Err(e)
+                        if matches!(
+                            e.downcast_ref::<crate::errors::AppError>(),
+                            Some(crate::errors::AppError::NotAnError)
+                        ) =>
+                    {
+                        break Ok(());
+                    }
+                    Err(e) => break Err(e),
+                }
+            }
+        });
+
+        let mut or = OutboundRequest::new(
+            *b"TEST",
+            tx_stream,
+            "test-out".to_string(),
+            tx.clone(),
+            OutboundPayload::Files(vec![src_path.to_string_lossy().into_owned()]),
+            RemoteDeviceInfo {
+                name: "Laptop".to_string(),
+                device_type: DeviceType::Laptop,
+            },
+        );
+        or.send_connection_request().await.unwrap();
+        or.send_ukey2_client_init().await.unwrap();
+        let tx_task = tokio::spawn(async move {
+            loop {
+                match or.handle().await {
+                    Ok(()) => {}
+                    Err(e)
+                        if matches!(
+                            e.downcast_ref::<crate::errors::AppError>(),
+                            Some(crate::errors::AppError::NotAnError)
+                        ) =>
+                    {
+                        break Ok(());
+                    }
+                    Err(e) => break Err(e),
+                }
+            }
+        });
+
+        let mut finished = false;
+        let mut consent_sent = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            if let Ok(Ok(msg)) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), rx_events.recv()).await
+            {
+                if let Some(client) = msg.msg.as_client() {
+                    if client.kind == TransferKind::Inbound {
+                        match client.state {
+                            Some(TransferState::WaitingForUserConsent) if !consent_sent => {
+                                consent_sent = true;
+                                let _ = tx.send(crate::channel::ChannelMessage {
+                                    id: msg.id.clone(),
+                                    msg: Message::Lib {
+                                        action: TransferAction::ConsentAccept,
+                                    },
+                                });
+                            }
+                            Some(TransferState::Finished) => {
+                                finished = true;
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+
+        assert!(consent_sent, "should reach WaitingForUserConsent");
+        assert!(finished, "should reach TransferState::Finished");
+        let _ = rx_task.await.unwrap();
+        let _ = tx_task.await.unwrap();
+        let entries: Vec<_> = std::fs::read_dir(&dst_dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.file_name()))
+            .collect();
+        eprintln!("dst_dir entries: {:?}", entries);
+        assert_eq!(
+            std::fs::read(dst_dir.join(
+                "The Odyssey (2026) (Hindi DD5.1-224Kbps _ English DD5.1-192Kbps) Dual Audio Hollywood Movie IMAX BluRay HD 1080p ESub (1).mkv"
+            ))
+            .unwrap(),
+            payload_data
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

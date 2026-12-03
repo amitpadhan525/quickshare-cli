@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bluer::UuidExt;
@@ -29,6 +30,39 @@ static ADV_CYCLE: Lazy<Notify> = Lazy::new(Notify::new);
 /// The session itself is the only reliable evidence.
 pub(crate) fn request_advert_cycle() {
     ADV_CYCLE.notify_one();
+}
+
+static ADVERT_PAUSE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static ADVERT_PAUSE_NOTIFY: Lazy<Notify> = Lazy::new(Notify::new);
+
+/// Suppresses `ReceiverAdvertiser` BLE advertising while held (e.g. during a
+/// Wi-Fi hotspot transfer, preventing 2.4 GHz Wi-Fi/BT coexistence throttling).
+pub struct BleAdvertPauseGuard(());
+
+impl BleAdvertPauseGuard {
+    pub fn new() -> Self {
+        ADVERT_PAUSE_COUNT.fetch_add(1, Ordering::SeqCst);
+        ADVERT_PAUSE_NOTIFY.notify_waiters();
+        Self(())
+    }
+}
+
+impl Default for BleAdvertPauseGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for BleAdvertPauseGuard {
+    fn drop(&mut self) {
+        if ADVERT_PAUSE_COUNT.fetch_sub(1, Ordering::SeqCst) == 1 {
+            ADVERT_PAUSE_NOTIFY.notify_waiters();
+        }
+    }
+}
+
+pub(crate) fn receiver_advert_paused() -> bool {
+    ADVERT_PAUSE_COUNT.load(Ordering::SeqCst) > 0
 }
 
 const SERVICE_DATA: Bytes = Bytes::from_static(&[
@@ -350,6 +384,14 @@ fn bloom_positions(element: &[u8], nbits: usize) -> [usize; 5] {
     out
 }
 
+/// Returns `true` if a 10-byte BLE v2 header Bloom filter matches `"NearbySharing"`.
+pub(crate) fn bloom_contains_nearby_sharing(bloom: &[u8; BLOOM_FILTER_BYTES]) -> bool {
+    let nbits = BLOOM_FILTER_BYTES * 8;
+    bloom_positions(NEARBY_SERVICE_ID, nbits)
+        .iter()
+        .all(|&p| bloom[p / 8] & (1 << (p % 8)) != 0)
+}
+
 /// Builds the 10-byte service-id Bloom filter over the given elements. Bit
 /// position p lives at `bytes[p / 8] |= 1 << (p % 8)` (Nearby's serialisation).
 fn build_bloom_filter(elements: &[&[u8]]) -> [u8; BLOOM_FILTER_BYTES] {
@@ -419,15 +461,11 @@ fn build_advertisement_header(
 #[derive(Debug, Clone)]
 pub struct ReceiverAdvertiser {
     adapter: Arc<bluer::Adapter>,
-    /// The advertising instances to keep on the air: `(label, service_data)`.
-    /// In the default `dual` mode this is Google's own layout -- the full
-    /// advertisement as an extended instance for modern phones (parsed straight
-    /// off the air, no GATT fetch) plus the 15-byte legacy header, with its
-    /// extended bit set, for phones that can't scan extended advertisements.
-    payloads: Vec<(&'static str, Vec<u8>)>,
-    /// Length of the slot-0 advertisement, for the startup log.
-    slot0_len: usize,
-    /// "dual", "header" or "full"; for logging only.
+    /// Full slot-0 payload bytes (used to rebuild header if extended advert fails).
+    full_advert: Vec<u8>,
+    /// L2CAP PSM included in the header, if available.
+    l2cap_psm: Option<u16>,
+    /// "header", "dual", or "full".
     mode: &'static str,
 }
 
@@ -443,40 +481,41 @@ impl ReceiverAdvertiser {
         adapter.set_powered(true).await?;
 
         let full_advert = receiver_service_data(endpoint_id, device_type, device_name, l2cap_psm);
-        // `PACKET_BLE_ADVERT` picks the layout: `dual` (default), `header`
-        // (15-byte header only, everything via GATT fetch), or `full` (the
-        // whole advertisement as one extended instance, the original layout).
+        // `PACKET_BLE_ADVERT` picks the layout: `header` (default, 15/17B legacy
+        // header + L2CAP/GATT slot-0 fetch — avoids flaky extended advertising),
+        // `dual` (full extended + header), or `full` (extended only).
         let mode_var = std::env::var("PACKET_BLE_ADVERT").unwrap_or_default();
-        let (mode, payloads): (&'static str, Vec<(&'static str, Vec<u8>)>) =
-            if mode_var.eq_ignore_ascii_case("full") {
-                ("full", vec![("full", full_advert.clone())])
-            } else if mode_var.eq_ignore_ascii_case("header") {
-                (
-                    "header",
-                    vec![(
-                        "header",
-                        build_advertisement_header(&full_advert, false, l2cap_psm),
-                    )],
-                )
-            } else {
-                (
-                    "dual",
-                    vec![
-                        ("full", full_advert.clone()),
-                        (
-                            "header",
-                            build_advertisement_header(&full_advert, true, l2cap_psm),
-                        ),
-                    ],
-                )
-            };
+        let mode: &'static str = if mode_var.eq_ignore_ascii_case("full") {
+            "full"
+        } else if mode_var.eq_ignore_ascii_case("dual") {
+            "dual"
+        } else {
+            "header"
+        };
 
         Ok(Self {
             adapter: Arc::new(adapter),
-            payloads,
-            slot0_len: full_advert.len(),
+            full_advert,
+            l2cap_psm,
             mode,
         })
+    }
+
+    fn build_payloads(&self) -> Vec<(&'static str, Vec<u8>)> {
+        match self.mode {
+            "full" => vec![("full", self.full_advert.clone())],
+            "dual" => vec![
+                ("full", self.full_advert.clone()),
+                (
+                    "header",
+                    build_advertisement_header(&self.full_advert, true, self.l2cap_psm),
+                ),
+            ],
+            _ => vec![(
+                "header",
+                build_advertisement_header(&self.full_advert, false, self.l2cap_psm),
+            )],
+        }
     }
 
     /// Backstop re-registration while idle. The event hooks (weave session
@@ -504,33 +543,34 @@ impl ReceiverAdvertiser {
         mut visibility: watch::Receiver<Visibility>,
         ctk: CancellationToken,
     ) -> Result<(), anyhow::Error> {
+        let payloads = self.build_payloads();
         info!(
             "{RX_INNER_NAME}: advertising QuickShare receiver (0x{QS_SERVICE_UUID:04X}, mode={}, instances=[{}], {}-byte slot-0 advertisement) on adapter {} ({})",
             self.mode,
-            self.payloads
+            payloads
                 .iter()
                 .map(|(name, data)| format!("{name}:{}B", data.len()))
                 .collect::<Vec<_>>()
                 .join(", "),
-            self.slot0_len,
+            self.full_advert.len(),
             self.adapter.name(),
             self.adapter.address().await?
         );
 
         loop {
-            // Honour the visibility toggle. While "Hidden from everyone"
-            // (Invisible), keep no advertisement on the air -- the same way
-            // mDNS unregisters -- so the device is genuinely undiscoverable.
-            // Idle here until the user turns visible again (or the tracker is
-            // cancelled). This also covers starting up Invisible: nothing is
-            // advertised until visibility flips.
-            while *visibility.borrow_and_update() == Visibility::Invisible {
-                info!("{RX_INNER_NAME}: visibility is Invisible; advertisement off");
+            // Honour the visibility toggle and hotspot coexistence pause.
+            while *visibility.borrow_and_update() == Visibility::Invisible || receiver_advert_paused() {
+                if receiver_advert_paused() {
+                    debug!("{RX_INNER_NAME}: paused during active Wi-Fi hotspot transfer");
+                } else {
+                    info!("{RX_INNER_NAME}: visibility is Invisible; advertisement off");
+                }
                 tokio::select! {
                     _ = ctk.cancelled() => {
                         info!("{RX_INNER_NAME}: tracker cancelled, returning");
                         return Ok(());
                     }
+                    _ = ADVERT_PAUSE_NOTIFY.notified() => {}
                     changed = visibility.changed() => {
                         // Err means the sender was dropped (app shutting down).
                         if changed.is_err() {
@@ -544,6 +584,9 @@ impl ReceiverAdvertiser {
             // connectable set while a previous LE connection is still winding
             // down).
             let handles = loop {
+                if *visibility.borrow() == Visibility::Invisible || receiver_advert_paused() {
+                    break Vec::new();
+                }
                 match self.register_all().await {
                     Ok(handles) => break handles,
                     Err(e) => {
@@ -553,11 +596,15 @@ impl ReceiverAdvertiser {
                                 info!("{RX_INNER_NAME}: tracker cancelled, returning");
                                 return Ok(());
                             }
+                            _ = ADVERT_PAUSE_NOTIFY.notified() => {}
                             _ = tokio::time::sleep(Self::RETRY) => {}
                         }
                     }
                 }
             };
+            if handles.is_empty() {
+                continue;
+            }
 
             // Hold the registration until there's a reason to replace it.
             let held_since = tokio::time::Instant::now();
@@ -566,6 +613,12 @@ impl ReceiverAdvertiser {
                     _ = ctk.cancelled() => {
                         info!("{RX_INNER_NAME}: tracker cancelled, returning");
                         return Ok(());
+                    }
+                    _ = ADVERT_PAUSE_NOTIFY.notified() => {
+                        if receiver_advert_paused() {
+                            debug!("{RX_INNER_NAME}: pausing advertisement for Wi-Fi hotspot transfer");
+                            break;
+                        }
                     }
                     _ = ADV_CYCLE.notified() => {
                         debug!("{RX_INNER_NAME}: advertisement consumed by a connection; cycling");
@@ -622,14 +675,34 @@ impl ReceiverAdvertiser {
         }
     }
 
-    /// Registers every payload as its own advertising instance. Partial
-    /// success is fine (logged); only zero instances is an error.
+    /// Registers every payload as its own advertising instance. In `dual` mode,
+    /// if the extended `full` instance fails, the `header` falls back to
+    /// `extended_on_air = false` (`0x41`) so phones fetch slot 0 over GATT/L2CAP
+    /// instead of waiting for a missing extended advert.
     async fn register_all(&self) -> Result<Vec<bluer::adv::AdvertisementHandle>, anyhow::Error> {
-        let mut handles = Vec::with_capacity(self.payloads.len());
-        for (name, data) in &self.payloads {
-            match self.register(data).await {
+        let mut handles = Vec::new();
+        if self.mode == "dual" {
+            let full_ok = match self.register(&self.full_advert).await {
+                Ok(handle) => {
+                    handles.push(handle);
+                    true
+                }
+                Err(e) => {
+                    warn!("{RX_INNER_NAME}: couldn't register the full advertisement ({e}); falling back to header-only (0x41)");
+                    false
+                }
+            };
+            let hdr = build_advertisement_header(&self.full_advert, full_ok, self.l2cap_psm);
+            match self.register(&hdr).await {
                 Ok(handle) => handles.push(handle),
-                Err(e) => warn!("{RX_INNER_NAME}: couldn't register the {name} advertisement: {e}"),
+                Err(e) => warn!("{RX_INNER_NAME}: couldn't register the header advertisement: {e}"),
+            }
+        } else {
+            for (name, data) in self.build_payloads() {
+                match self.register(&data).await {
+                    Ok(handle) => handles.push(handle),
+                    Err(e) => warn!("{RX_INNER_NAME}: couldn't register the {name} advertisement: {e}"),
+                }
             }
         }
         if handles.is_empty() {

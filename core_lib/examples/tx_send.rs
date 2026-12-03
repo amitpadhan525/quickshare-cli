@@ -68,7 +68,7 @@ async fn main() -> Result<(), anyhow::Error> {
         std::process::exit(1);
     };
     info!(
-        "sending to {} ({:?}) over BLE psm {}",
+        "sending to {} ({:?}) over BLE psm {:?}",
         target.addr, target.rdi.name, target.psm
     );
 

@@ -450,7 +450,7 @@ async fn weave_session_inner(
         let mut ir = InboundRequest::new(
             crate::hdl::MigratableStream::Ble(inbound_side),
             "ble-weave".to_string(),
-            isender,
+            isender.clone(),
         );
         ir.set_bwu_tcp_port(tcp_port);
         if let Some(router) = bwu_router {
@@ -485,6 +485,22 @@ async fn weave_session_inner(
                     }
                 }
             }
+        }
+        if !matches!(
+            ir.state.state,
+            crate::hdl::TransferState::Initial
+                | crate::hdl::TransferState::Finished
+                | crate::hdl::TransferState::Cancelled
+                | crate::hdl::TransferState::Rejected
+        ) {
+            let _ = isender.send(ChannelMessage {
+                id: ir.state.id.clone(),
+                msg: crate::channel::Message::Client(crate::channel::MessageClient {
+                    kind: crate::channel::TransferKind::Inbound,
+                    state: Some(crate::hdl::TransferState::Disconnected),
+                    metadata: Default::default(),
+                }),
+            });
         }
     });
 

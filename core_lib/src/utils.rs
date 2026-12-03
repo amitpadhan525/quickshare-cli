@@ -48,7 +48,7 @@ pub struct RemoteDeviceInfo {
 impl RemoteDeviceInfo {
     pub fn serialize(&self) -> Vec<u8> {
         // 1 byte: Version(3 bits)|Visibility(1 bit)|Device Type(3 bits)|Reserved(1 bit)
-        let mut endpoint_info: Vec<u8> = vec![((self.device_type.clone() as u8) << 1) & 0b111];
+        let mut endpoint_info: Vec<u8> = vec![((self.device_type.clone() as u8) & 0x07) << 1];
 
         // 16 bytes: unknown random bytes
         endpoint_info.extend((0..16).map(|_| rand::rng().random_range(0..=255)));
@@ -239,7 +239,7 @@ pub fn get_download_dir() -> PathBuf {
 /// Returns `true` for virtual/container/tunnel interfaces that should never be
 /// advertised as a LAN endpoint or mistaken for an active Wi-Fi/Ethernet LAN.
 fn is_virtual_iface(name: &str) -> bool {
-    const PREFIXES: [&str; 13] = [
+    const PREFIXES: [&str; 20] = [
         "lo",
         "docker",
         "br-",
@@ -253,6 +253,13 @@ fn is_virtual_iface(name: &str) -> bool {
         "vmnet",
         "vboxnet",
         "podman",
+        "lxc",
+        "incus",
+        "waydroid",
+        "cni",
+        "flannel",
+        "kube",
+        "ppp",
     ];
     PREFIXES.iter().any(|p| name == *p || name.starts_with(p))
 }
@@ -276,15 +283,53 @@ fn iface_has_carrier(_name: &str) -> bool {
     true
 }
 
+#[cfg(target_os = "linux")]
+fn is_phone_usb_tether(name: &str) -> bool {
+    let net_dir = std::path::Path::new("/sys/class/net").join(name);
+    let Ok(driver_path) = std::fs::read_link(net_dir.join("device/driver")) else {
+        return false;
+    };
+    let Some(driver) = driver_path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if matches!(driver, "rndis_host" | "ipheth") {
+        return true;
+    }
+    if matches!(driver, "cdc_ncm" | "cdc_ether") {
+        // Phone USB gadgets combine CDC networking with ADB/MTP/vendor interfaces
+        // (`ff` / `06` / `e0`), unlike standalone USB Ethernet adapters.
+        if let Ok(entries) = std::fs::read_dir(net_dir.join("device/..")) {
+            for entry in entries.flatten() {
+                let cls_path = entry.path().join("bInterfaceClass");
+                if let Ok(cls) = std::fs::read_to_string(cls_path) {
+                    if matches!(cls.trim(), "ff" | "06" | "e0") {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_phone_usb_tether(_name: &str) -> bool {
+    false
+}
+
 fn is_usable_lan_iface(ia: &get_if_addrs::Interface) -> bool {
-    !ia.is_loopback() && !is_virtual_iface(&ia.name) && iface_has_carrier(&ia.name)
+    !ia.is_loopback()
+        && !is_virtual_iface(&ia.name)
+        && !is_phone_usb_tether(&ia.name)
+        && iface_has_carrier(&ia.name)
 }
 
 /// First non-loopback IPv4 address of this host (used to advertise our Wi-Fi-LAN
-/// endpoint in a bandwidth-upgrade). Ignores virtual/down interfaces (e.g.
-/// `docker0`, `br-*`) and prefers private LAN ranges when several exist.
+/// endpoint in a bandwidth-upgrade). Ignores virtual/down/USB-tether interfaces
+/// and prefers Wi-Fi (`wl*`) and private LAN ranges when several exist.
 pub fn local_ipv4() -> Option<[u8; 4]> {
     let addrs = get_if_addrs().ok()?;
+    let mut non_wifi_private: Option<[u8; 4]> = None;
     let mut fallback: Option<[u8; 4]> = None;
     for ia in addrs {
         if !is_usable_lan_iface(&ia) {
@@ -295,12 +340,16 @@ pub fn local_ipv4() -> Option<[u8; 4]> {
                 continue;
             }
             if v4.is_private() {
-                return Some(v4.octets());
+                if ia.name.starts_with("wl") {
+                    return Some(v4.octets());
+                }
+                non_wifi_private.get_or_insert(v4.octets());
+            } else {
+                fallback.get_or_insert(v4.octets());
             }
-            fallback.get_or_insert(v4.octets());
         }
     }
-    fallback
+    non_wifi_private.or(fallback)
 }
 
 /// Whether `remote` falls inside the subnet of any of our usable, active IPv4

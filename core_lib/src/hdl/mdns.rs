@@ -136,15 +136,16 @@ impl MDnsServer {
         // This `name` is going to be random every time RQS service restarts.
         // If that is not desired, derive host_name, etc. via some other means
         let name = gen_mdns_name(endpoint_id);
+        let host_name = format!("{}.local.", name.to_ascii_lowercase());
         let device_name = DEVICE_NAME.read().unwrap().clone();
-        info!("Broadcasting with: device_name={device_name}, host_name={name}");
+        info!("Broadcasting with: device_name={device_name}, host_name={host_name}");
         let endpoint_info = gen_mdns_endpoint_info(device_type as u8, &device_name);
 
         let properties = [("n", endpoint_info)];
         let si = ServiceInfo::new(
             "_FC9F5ED42C8A._tcp.local.",
             &name,
-            &name, // Needs to be ASCII?
+            &host_name,
             "",
             service_port,
             &properties[..],
@@ -152,5 +153,19 @@ impl MDnsServer {
         .enable_addr_auto(AddrType::V4);
 
         Ok(si)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mdns_service_hostname_is_lowercase_local() {
+        let si = MDnsServer::build_service([b'A', b'B', b'C', b'D'], 45333, DeviceType::Laptop)
+            .expect("build_service should succeed");
+        let host = si.get_hostname();
+        assert!(host.ends_with(".local."), "expected .local., got {host}");
+        assert_eq!(host, host.to_ascii_lowercase());
     }
 }

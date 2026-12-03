@@ -40,6 +40,7 @@ pub struct HotspotGuard {
     pub gateway: Ipv4Addr,
     pub frequency: i32,
     prior: Option<String>,
+    _advert_pause: crate::hdl::BleAdvertPauseGuard,
 }
 
 impl std::fmt::Debug for HotspotGuard {
@@ -60,9 +61,11 @@ impl Drop for HotspotGuard {
             .args(["connection", "delete", CON_NAME])
             .output();
         if let Some(prior) = &self.prior {
+            // Trigger reconnect without blocking the executor for 45s if prior
+            // SSID is no longer in range.
             let _ = std::process::Command::new("nmcli")
-                .args(["connection", "up", prior])
-                .output();
+                .args(["--wait", "0", "connection", "up", prior])
+                .spawn();
         }
         info!("Hotspot: '{}' torn down", self.ssid);
     }
@@ -76,6 +79,7 @@ const JOIN_CON_NAME: &str = "packet-qs-join";
 pub struct JoinGuard {
     ssid: String,
     prior: Option<String>,
+    _advert_pause: crate::hdl::BleAdvertPauseGuard,
 }
 
 impl std::fmt::Debug for JoinGuard {
@@ -93,8 +97,8 @@ impl Drop for JoinGuard {
             .output();
         if let Some(prior) = &self.prior {
             let _ = std::process::Command::new("nmcli")
-                .args(["connection", "up", prior])
-                .output();
+                .args(["--wait", "0", "connection", "up", prior])
+                .spawn();
         }
         info!("Join: left '{}'", self.ssid);
     }
@@ -120,6 +124,7 @@ pub async fn join_wifi(ssid: &str, password: &str) -> Result<JoinGuard, anyhow::
                 .find_map(|l| l.strip_suffix(suffix.as_str()).map(str::to_owned))
         });
 
+    let advert_pause = crate::hdl::BleAdvertPauseGuard::new();
     let _ = nmcli(&["connection", "delete", JOIN_CON_NAME]).await;
 
     // The group's beacon can take a moment to appear; retry the join.
@@ -127,7 +132,7 @@ pub async fn join_wifi(ssid: &str, password: &str) -> Result<JoinGuard, anyhow::
     for attempt in 1..=5u8 {
         let _ = nmcli(&["device", "wifi", "rescan"]).await;
         tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-        match nmcli(&[
+        let mut args = vec![
             "device",
             "wifi",
             "connect",
@@ -138,11 +143,11 @@ pub async fn join_wifi(ssid: &str, password: &str) -> Result<JoinGuard, anyhow::
             &ifname,
             "name",
             JOIN_CON_NAME,
-            "hidden",
-            "yes",
-        ])
-        .await
-        {
+        ];
+        if attempt % 2 == 0 {
+            args.extend(["hidden", "yes"]);
+        }
+        match nmcli(&args).await {
             Ok(_) => {
                 last_err = None;
                 break;
@@ -157,6 +162,7 @@ pub async fn join_wifi(ssid: &str, password: &str) -> Result<JoinGuard, anyhow::
     let guard = JoinGuard {
         ssid: ssid.to_string(),
         prior,
+        _advert_pause: advert_pause,
     };
     if let Some(e) = last_err {
         drop(guard); // restores the prior connection
@@ -183,7 +189,11 @@ pub async fn join_wifi(ssid: &str, password: &str) -> Result<JoinGuard, anyhow::
 }
 
 async fn nmcli(args: &[&str]) -> Result<String, anyhow::Error> {
-    let out = Command::new("nmcli").args(args).output().await?;
+    let out = Command::new("nmcli")
+        .args(args)
+        .kill_on_drop(true)
+        .output()
+        .await?;
     if !out.status.success() {
         anyhow::bail!(
             "nmcli {args:?} failed: {}",
@@ -234,19 +244,68 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
         let password: String = (0..12)
             .map(|_| rng.sample(rand::distr::Alphanumeric) as char)
             .collect();
-        // P2P-style name; the phone treats it as the group to join.
-        (format!("DIRECT-{suffix}-packet"), password)
+        // Temporary hotspot SSID name for peer transfer.
+        (format!("FILE-TRANSFER-{suffix}"), password)
     };
 
-    // Drop any stale instance, then bring the hotspot up. 2.4GHz for reach and
-    // because every client supports it.
+    // Pause BLE receiver advertising for the duration of the hotspot so
+    // 2.4 GHz Bluetooth coexistence cannot starve Wi-Fi throughput.
+    let advert_pause = crate::hdl::BleAdvertPauseGuard::new();
+
+    // Drop any stale instance, then bring the hotspot up. Default to 5 GHz
+    // ("a") with a bounded timeout and automatic fallback to 2.4 GHz ("bg").
+    // Set `PACKET_HOTSPOT_5GHZ=off` to skip 5 GHz, or `=on` to force trying 5 GHz
+    // even if `iw reg get` reports PASSIVE-SCAN/NO-IR.
+    let env_5ghz = std::env::var("PACKET_HOTSPOT_5GHZ")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase());
+    let (try_5ghz, force_5ghz) = match env_5ghz.as_deref() {
+        Some("off") | Some("0") | Some("false") => (false, false),
+        Some("on") | Some("1") | Some("true") => (true, true),
+        _ => (true, false),
+    };
+    let try_5ghz = if try_5ghz && !force_5ghz && !regdom_allows_5ghz_ap().await {
+        info!(
+            "Hotspot: 5 GHz AP blocked by regulatory domain (country 00 / PASSIVE-SCAN); falling back to 2.4 GHz (set regdom or reboot to enable 5 GHz)"
+        );
+        false
+    } else {
+        try_5ghz
+    };
+
     let _ = nmcli(&["connection", "delete", CON_NAME]).await;
-    if let Err(e) = nmcli(&[
-        "device", "wifi", "hotspot", "ifname", &ifname, "con-name", CON_NAME, "ssid", &ssid,
-        "band", "bg", "password", &password,
-    ])
-    .await
-    {
+    let started = if try_5ghz {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            nmcli(&[
+                "device", "wifi", "hotspot", "ifname", &ifname, "con-name", CON_NAME, "ssid",
+                &ssid, "band", "a", "password", &password,
+            ]),
+        )
+        .await
+        {
+            Ok(Ok(_)) => Ok(()),
+            other => {
+                info!("Hotspot: 5 GHz AP unavailable ({other:?}); falling back to 2.4 GHz");
+                let _ = nmcli(&["connection", "delete", CON_NAME]).await;
+                nmcli(&[
+                    "device", "wifi", "hotspot", "ifname", &ifname, "con-name", CON_NAME, "ssid",
+                    &ssid, "band", "bg", "password", &password,
+                ])
+                .await
+                .map(|_| ())
+            }
+        }
+    } else {
+        nmcli(&[
+            "device", "wifi", "hotspot", "ifname", &ifname, "con-name", CON_NAME, "ssid", &ssid,
+            "band", "bg", "password", &password,
+        ])
+        .await
+        .map(|_| ())
+    };
+    if let Err(e) = started {
+        drop(advert_pause);
         if let Some(p) = &prior {
             let _ = nmcli(&["connection", "up", p]).await;
         }
@@ -277,8 +336,9 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
         anyhow::bail!("hotspot came up without an IPv4 gateway");
     };
 
-    // Operating frequency (MHz) for the credentials; best-effort.
+    // Operating frequency (MHz) and width for the credentials/logs; best-effort.
     let mut frequency = 2437;
+    let mut width_info = String::new();
     if let Ok(o) = Command::new("iw")
         .args(["dev", &ifname, "info"])
         .output()
@@ -293,10 +353,16 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
                 }
             }
         }
+        if let Some(wpos) = s.find("width: ") {
+            let tail = &s[wpos..];
+            if let Some(end) = tail.find([',', '\n', '\r']) {
+                width_info = format!(", {}", tail[..end].trim());
+            }
+        }
     }
 
     info!(
-        "Hotspot: '{ssid}' up on {ifname}, gateway {gateway}, freq {frequency} MHz (port {HOTSPOT_TCP_PORT}/tcp)"
+        "Hotspot: '{ssid}' up on {ifname}, gateway {gateway}, freq {frequency} MHz{width_info} (port {HOTSPOT_TCP_PORT}/tcp)"
     );
 
     Ok(HotspotGuard {
@@ -305,5 +371,79 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
         gateway,
         frequency,
         prior,
+        _advert_pause: advert_pause,
     })
+}
+
+/// Returns `true` if `iw reg get` shows at least one 5 GHz band without
+/// `PASSIVE-SCAN` / `NO-IR` / `DFS` (i.e., AP beacons are allowed). When `iw`
+/// is unavailable or reports no 5 GHz rules, returns `true` so `nmcli ... band a`
+/// still gets a bounded attempt before falling back to 2.4 GHz.
+async fn regdom_allows_5ghz_ap() -> bool {
+    let Ok(out) = Command::new("iw").args(["reg", "get"]).output().await else {
+        return true;
+    };
+    if !out.status.success() {
+        return true;
+    }
+    parse_regdom_allows_5ghz_ap(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_regdom_allows_5ghz_ap(reg_output: &str) -> bool {
+    let mut saw_5ghz = false;
+    for line in reg_output.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('(') else {
+            continue;
+        };
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let Ok(start_mhz) = digits.parse::<u32>() else {
+            continue;
+        };
+        if !(5000..=5925).contains(&start_mhz) {
+            continue;
+        }
+        saw_5ghz = true;
+        let upper = trimmed.to_ascii_uppercase();
+        if !upper.contains("PASSIVE-SCAN") && !upper.contains("NO-IR") && !upper.contains("DFS") {
+            return true;
+        }
+    }
+    !saw_5ghz
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_regdom_allows_5ghz_ap;
+
+    #[test]
+    fn regdom_country_00_blocks_5ghz_ap() {
+        let out = "\
+global
+country 00: DFS-UNSET
+\t(2402 - 2472 @ 40), (6, 20), (N/A)
+\t(5170 - 5250 @ 80), (6, 20), (N/A), AUTO-BW, PASSIVE-SCAN
+\t(5250 - 5330 @ 80), (6, 20), (0 ms), DFS, AUTO-BW, PASSIVE-SCAN
+\t(5735 - 5835 @ 80), (6, 20), (N/A), PASSIVE-SCAN
+";
+        assert!(!parse_regdom_allows_5ghz_ap(out));
+    }
+
+    #[test]
+    fn regdom_country_in_allows_5ghz_ap() {
+        let out = "\
+global
+country IN: DFS-JP
+\t(2402 - 2482 @ 40), (N/A, 20), (N/A)
+\t(5170 - 5250 @ 80), (N/A, 20), (N/A), AUTO-BW
+\t(5250 - 5330 @ 80), (N/A, 20), (0 ms), DFS, AUTO-BW
+\t(5735 - 5835 @ 80), (N/A, 30), (N/A)
+";
+        assert!(parse_regdom_allows_5ghz_ap(out));
+    }
+
+    #[test]
+    fn empty_regdom_defaults_to_allowing_attempt() {
+        assert!(parse_regdom_allows_5ghz_ap(""));
+    }
 }
