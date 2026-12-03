@@ -13,12 +13,20 @@ use tokio_util::sync::CancellationToken;
 use uuid::{Uuid, uuid};
 
 #[cfg(target_os = "linux")]
-use crate::hdl::receiver_advert_paused;
+use crate::hdl::{receiver_advert_active, receiver_advert_paused, request_advert_cycle};
 
 #[cfg(not(target_os = "linux"))]
 fn receiver_advert_paused() -> bool {
     false
 }
+
+#[cfg(not(target_os = "linux"))]
+fn receiver_advert_active() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+fn request_advert_cycle() {}
 
 const SERVICE_UUID_SHARING: Uuid = uuid!("0000fe2c-0000-1000-8000-00805f9b34fb");
 
@@ -118,6 +126,11 @@ impl BleListener {
 
         let mut last_alert: SystemTime = SystemTime::UNIX_EPOCH;
         let mut scanning = false;
+        let force_scan = std::env::var("PACKET_BLE_LISTENER")
+            .map(|v| v.eq_ignore_ascii_case("force"))
+            .unwrap_or(false);
+        let pause_for_advert =
+            || receiver_advert_paused() || (receiver_advert_active() && !force_scan);
         // Let ReceiverAdvertiser put 0xFEF3 on the air cleanly before the first
         // scan window competes for the shared Bluetooth radio.
         let mut phase_deadline = Instant::now() + Duration::from_secs(4);
@@ -137,7 +150,7 @@ impl BleListener {
                     break;
                 }
                 _ = tokio::time::sleep_until(wake) => {
-                    if scanning && Instant::now() < phase_deadline && !scanning_suppressed() && !receiver_advert_paused() {
+                    if scanning && Instant::now() < phase_deadline && !scanning_suppressed() && !pause_for_advert() {
                         // Mid-window early check: nothing changed, keep going.
                         continue;
                     }
@@ -147,10 +160,14 @@ impl BleListener {
                             Ok(Err(e)) => debug!("{INNER_NAME}: couldn't stop the scan: {e}"),
                             Err(_) => debug!("{INNER_NAME}: stop-scan timed out"),
                         }
+                        if force_scan && receiver_advert_active() {
+                            request_advert_cycle();
+                        }
                         scanning = false;
                         phase_deadline = Instant::now() + SCAN_PAUSE;
-                    } else if scanning_suppressed() || receiver_advert_paused() {
-                        // Something else needs the radio; skip this window.
+                    } else if scanning_suppressed() || pause_for_advert() {
+                        // Something else needs the radio (e.g. active ReceiverAdvertiser);
+                        // on adapters like rtl8822cu, start_scan terminates LE adv sets.
                         phase_deadline = Instant::now() + SCAN_PAUSE;
                     } else if self.phone_connected().await {
                         // A phone is connected to us -- almost certainly a

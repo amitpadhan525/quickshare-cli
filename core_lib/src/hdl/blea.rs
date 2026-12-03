@@ -34,6 +34,28 @@ pub(crate) fn request_advert_cycle() {
 
 static ADVERT_PAUSE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static ADVERT_PAUSE_NOTIFY: Lazy<Notify> = Lazy::new(Notify::new);
+static ADVERT_ACTIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+struct AdvertActiveGuard(());
+
+impl AdvertActiveGuard {
+    fn new() -> Self {
+        ADVERT_ACTIVE_COUNT.fetch_add(1, Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for AdvertActiveGuard {
+    fn drop(&mut self) {
+        ADVERT_ACTIVE_COUNT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Returns `true` while [`ReceiverAdvertiser`] has a BLE receiver
+/// advertisement registered on the air.
+pub(crate) fn receiver_advert_active() -> bool {
+    ADVERT_ACTIVE_COUNT.load(Ordering::SeqCst) > 0
+}
 
 /// Suppresses `ReceiverAdvertiser` BLE advertising while held (e.g. during a
 /// Wi-Fi hotspot transfer, preventing 2.4 GHz Wi-Fi/BT coexistence throttling).
@@ -607,6 +629,7 @@ impl ReceiverAdvertiser {
             }
 
             // Hold the registration until there's a reason to replace it.
+            let _active_guard = AdvertActiveGuard::new();
             let held_since = tokio::time::Instant::now();
             loop {
                 tokio::select! {
