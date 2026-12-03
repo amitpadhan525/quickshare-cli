@@ -288,3 +288,23 @@ Description: Cross-platform Quick Share CLI for Linux
  phones and tablets, Windows 11 Quick Share, and Linux peers over Wi-Fi LAN
  and off-LAN BLE/Hotspot.
 
+Package: quickshare-cli
+Version: 1.0.0
+Architecture: amd64
+Maintainer: amitpadhan525 <amitpadhan525@gmail.com>
+Installed-Size: 8600
+Depends: libc6, libdbus-1-3, bluez, network-manager
+Recommends: dnsmasq
+Filename: pool/main/q/quickshare-cli/quickshare-cli_1.0.0_amd64.deb
+Size: 2476460
+MD5sum: ee6337d10345a9a2b59c3a5af6d747df
+SHA1: eb78222a3ae43ca2dc2172f79c4bfbd41b048e06
+SHA256: 69c6cebd428294015f8e6463899ba1284d8089751d39074852c1e6138193258e
+Section: net
+Priority: optional
+Homepage: https://github.com/amitpadhan525/quickshare-cli
+Description: Cross-platform Quick Share CLI for Linux
+ Command-line and interactive TUI Quick Share client compatible with Android
+ phones and tablets, Windows 11 Quick Share, and Linux peers over Wi-Fi LAN
+ and off-LAN BLE/Hotspot.
+
