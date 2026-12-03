@@ -245,7 +245,7 @@ impl OutboundRunner {
     /// drives the same outbound handshake over the L2CAP-backed stream.
     #[cfg(all(feature = "experimental", target_os = "linux"))]
     async fn connect_ble(&self, ctk: CancellationToken, si: SendInfo) -> Result<(), anyhow::Error> {
-        use crate::hdl::{dial, dial_with_attempts, scan_once};
+        use crate::hdl::{dial, dial_with_attempts, scan_once_skipping};
         use std::time::Duration;
 
         debug!("{INNER_NAME}: BLE send to {:?}", si.name);
@@ -256,23 +256,31 @@ impl OutboundRunner {
         // Airtime for the scan/connect; also stops our own receiver scanner.
         let _suppressor = crate::hdl::BleScanSuppressor::new();
 
-        // Parse optional pre-discovered "MAC PSM #<psm>" / "MAC#<psm>" target to skip a redundant second scan.
+        // Parse optional pre-discovered "MAC PSM #<psm>" / "MAC#<psm>" / "MAC" target
+        // to skip a redundant second scan (including GATT-only receivers with psm=None).
         let direct_target = parse_ble_direct_target(&si.addr);
 
-        // Wait briefly for any just-cancelled discovery session to finish stopping
-        // on BlueZ before opening an L2CAP CoC socket.
-        for _ in 0..25 {
-            if !adapter.is_discovering().await.unwrap_or(false) {
-                break;
+        let wait_discovery_stopped = |adapter: &bluer::Adapter| {
+            let adapter = adapter.clone();
+            async move {
+                // Wait briefly for any just-cancelled discovery session to finish stopping
+                // on BlueZ before opening an L2CAP CoC or GATT connection.
+                for _ in 0..25 {
+                    if !adapter.is_discovering().await.unwrap_or(false) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        };
+
+        wait_discovery_stopped(&adapter).await;
 
         // The phone rotates its LE address (and PSM) every few minutes, and a
         // scan can still surface the pre-rotation address from BlueZ's cache.
-        // If we were just handed a fresh discovery address+PSM, try it directly
-        // with a short 2-attempt probe first (avoiding a 30s stall if stale);
-        // fall back to fresh scans if direct dial fails.
+        // If we were just handed a fresh discovery address(+PSM), try it directly
+        // first (avoiding a 20s scan stall if reachable); fall back to fresh scans
+        // skipping already-failed MACs if direct dial fails.
         let mut tried: Vec<bluer::Address> = Vec::new();
         let mut connected = None;
         let mut last_err: Option<anyhow::Error> = None;
@@ -288,14 +296,16 @@ impl OutboundRunner {
             let target = crate::hdl::BleTarget {
                 addr,
                 addr_type,
-                psm: Some(psm),
+                psm,
                 endpoint_id: [0u8; 4],
                 rdi: RemoteDeviceInfo {
                     name: si.name.clone(),
                     device_type: crate::DeviceType::Unknown,
                 },
             };
-            debug!("{INNER_NAME}: dialing pre-discovered BLE target {addr} ({addr_type}) psm {psm}");
+            debug!(
+                "{INNER_NAME}: dialing pre-discovered BLE target {addr} ({addr_type}) psm {psm:?}"
+            );
             match dial_with_attempts(&adapter, &target, 2).await {
                 Ok(stream) => {
                     connected = Some((stream, target.rdi));
@@ -316,7 +326,14 @@ impl OutboundRunner {
                     // already in progress".
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                let targets = match scan_once(&adapter, Duration::from_secs(20), Some(&si.name)).await {
+                let targets = match scan_once_skipping(
+                    &adapter,
+                    Duration::from_secs(20),
+                    Some(&si.name),
+                    &tried,
+                )
+                .await
+                {
                     Ok(t) => t,
                     Err(e) => {
                         warn!("{INNER_NAME}: scan round {round} failed ({e}); retrying");
@@ -324,6 +341,7 @@ impl OutboundRunner {
                         continue;
                     }
                 };
+                wait_discovery_stopped(&adapter).await;
                 let (fresh, retry): (Vec<_>, Vec<_>) =
                     targets.into_iter().partition(|t| !tried.contains(&t.addr));
                 let Some(target) = fresh
@@ -484,24 +502,25 @@ async fn peek_bwu_intro(socket: &TcpStream) -> Option<String> {
 }
 
 #[cfg(all(feature = "experimental", target_os = "linux"))]
-fn parse_ble_direct_target(spec: &str) -> Option<(bluer::Address, u16)> {
+fn parse_ble_direct_target(spec: &str) -> Option<(bluer::Address, Option<u16>)> {
     let spec = spec.trim();
     if spec.is_empty() {
         return None;
     }
-    let (addr_str, psm_str) = if let Some((a, p)) = spec.split_once(" PSM #") {
-        (a.trim(), p.trim())
-    } else if let Some((a, p)) = spec.split_once('#') {
-        (a.trim(), p.trim())
+    if let Some((addr_str, psm_str)) = spec
+        .split_once(" PSM #")
+        .or_else(|| spec.split_once('#'))
+    {
+        let addr: bluer::Address = addr_str.trim().parse().ok()?;
+        let psm: u16 = psm_str.trim().parse().ok()?;
+        if psm == 0 {
+            return None;
+        }
+        Some((addr, Some(psm)))
     } else {
-        return None;
-    };
-    let addr: bluer::Address = addr_str.parse().ok()?;
-    let psm: u16 = psm_str.parse().ok()?;
-    if psm == 0 {
-        return None;
+        let addr: bluer::Address = spec.parse().ok()?;
+        Some((addr, None))
     }
-    Some((addr, psm))
 }
 
 #[cfg(all(test, feature = "experimental", target_os = "linux"))]
@@ -512,11 +531,15 @@ mod tests {
     fn parses_ble_direct_target_formats() {
         let (addr, psm) = parse_ble_direct_target("23:D1:81:CF:8D:C7 PSM #128").unwrap();
         assert_eq!(addr.to_string(), "23:D1:81:CF:8D:C7");
-        assert_eq!(psm, 128);
+        assert_eq!(psm, Some(128));
 
         let (addr2, psm2) = parse_ble_direct_target("23:D1:81:CF:8D:C7#129").unwrap();
         assert_eq!(addr2.to_string(), "23:D1:81:CF:8D:C7");
-        assert_eq!(psm2, 129);
+        assert_eq!(psm2, Some(129));
+
+        let (addr3, psm3) = parse_ble_direct_target("23:D1:81:CF:8D:C7").unwrap();
+        assert_eq!(addr3.to_string(), "23:D1:81:CF:8D:C7");
+        assert_eq!(psm3, None);
 
         assert!(parse_ble_direct_target("").is_none());
         assert!(parse_ble_direct_target("23:D1:81:CF:8D:C7 PSM #0").is_none());

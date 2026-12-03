@@ -367,6 +367,17 @@ pub async fn scan_once(
     timeout: Duration,
     want_name: Option<&str>,
 ) -> Result<Vec<BleTarget>, anyhow::Error> {
+    scan_once_skipping(adapter, timeout, want_name, &[]).await
+}
+
+/// Like [`scan_once`], but avoids re-picking addresses in `skip_addrs` from
+/// BlueZ's stale device cache so retry rounds can discover rotated LE MACs.
+pub async fn scan_once_skipping(
+    adapter: &Adapter,
+    timeout: Duration,
+    want_name: Option<&str>,
+    skip_addrs: &[Address],
+) -> Result<Vec<BleTarget>, anyhow::Error> {
     // Best-effort: BlueZ rejects a filter change while a previous discovery is
     // still winding down (rapid re-scans). The prior filter is already LE, so
     // proceeding is fine.
@@ -398,9 +409,13 @@ pub async fn scan_once(
     let mut seed_idx = 0usize;
 
     loop {
-        let addr = if seed_idx < seen_addrs.len() {
+        let from_seed = seed_idx < seen_addrs.len();
+        let addr = if from_seed {
             let a = seen_addrs[seed_idx];
             seed_idx += 1;
+            if skip_addrs.contains(&a) {
+                continue;
+            }
             a
         } else {
             let ev = tokio::select! {
@@ -418,7 +433,7 @@ pub async fn scan_once(
         let advert = if let Some(adv) = decode_receiver_advert(&bytes) {
             adv
         } else if let Some(hdr) = decode_receiver_header(&bytes) {
-            if live {
+            if live && !skip_addrs.contains(&addr) {
                 pending_headers.insert(addr, (addr_type, hdr, true));
                 // Stop scanning soon so we can resolve the header with discovery off.
                 wake = wake.min(Instant::now() + Duration::from_secs(2));
@@ -440,6 +455,7 @@ pub async fn scan_once(
             if want_name.is_some_and(|w| !t.rdi.name.to_lowercase().contains(&w.to_lowercase())) {
                 continue;
             }
+            let effective_live = live && !skip_addrs.contains(&addr);
             if logged.insert(addr) {
                 info!(
                     "{INNER_NAME}: receiver {} ({}) psm {:?} name {:?}{}",
@@ -447,10 +463,10 @@ pub async fn scan_once(
                     addr_type,
                     t.psm,
                     t.rdi.name,
-                    if live { "" } else { " (cached)" }
+                    if effective_live { "" } else { " (cached)" }
                 );
             }
-            if !live {
+            if !effective_live {
                 if ghost.is_none() {
                     wake = wake.min(Instant::now() + GHOST_WAIT);
                 }
@@ -468,6 +484,9 @@ pub async fn scan_once(
     // First re-check BlueZ's known devices in case an existing cached entry updated
     // its ServiceData via PropertiesChanged without emitting DeviceAdded.
     for addr in adapter.device_addresses().await.unwrap_or_default() {
+        if skip_addrs.contains(&addr) {
+            continue;
+        }
         let Some((addr_type, live, bytes)) = read_qs_service_data(adapter, addr, &uuid).await else {
             continue;
         };
