@@ -935,14 +935,14 @@ async fn collect_endpoints(
                         if prefer_ble || ei.ble_addr.is_none() {
                             break;
                         }
-                        // Matched over BLE first: wait briefly (up to 2s) in case
+                        // Matched over BLE first: wait briefly (up to 800ms) in case
                         // the same device resolves over Wi-Fi mDNS right after.
-                        deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(2));
+                        deadline = deadline.min(tokio::time::Instant::now() + Duration::from_millis(800));
                     }
                 } else if !print_live && is_new {
                     // Stop fairly soon once at least one device is found so interactive CLI
                     // doesn't wait the entire scan timeout while still catching siblings.
-                    deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
+                    deadline = deadline.min(tokio::time::Instant::now() + Duration::from_millis(1200));
                 }
             }
         }
@@ -1071,7 +1071,7 @@ async fn run_send(
     let found = collect_endpoints(&mut disc_rx, scan_window, to.as_deref(), ble, false).await;
 
     rqs.stop_discovery();
-    tokio::time::sleep(Duration::from_millis(350)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
 
     let mut candidates: Vec<EndpointInfo> = found.into_values().collect();
     candidates.sort_by_key(|ei| {
@@ -1383,7 +1383,7 @@ async fn interactive_send_flow(app_cfg: &AppConfig) -> Result<bool> {
             };
 
             rqs.stop_discovery();
-            tokio::time::sleep(Duration::from_millis(350)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
 
             match action {
                 DevicePickerAction::Rescan => {

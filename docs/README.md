@@ -1,6 +1,6 @@
 # `quickshare-cli` Documentation
 
-`quickshare-cli` (`quickshare`, `v1.0.0`) is a cross-platform Linux command-line client and interactive terminal UI (TUI) for Google **Quick Share** (Nearby Share), compatible with Android phones/tablets, Windows 11 Quick Share, and Linux peers over Wi-Fi LAN and off-LAN BLE + Wi-Fi Hotspot / Wi-Fi Direct. It is powered by the Rust [`open-quickshare`](https://github.com/ignotusbucius/open-quickshare) core engine (`rqs_lib` in [`core_lib/`](../core_lib/)).
+`quickshare-cli` (`quickshare`, `v1.1.0`) is a cross-platform Linux command-line client and interactive terminal UI (TUI) for Google **Quick Share** (Nearby Share), compatible with Android phones/tablets, Windows 11 Quick Share, and Linux peers over Wi-Fi LAN and off-LAN BLE + Wi-Fi Hotspot / Wi-Fi Direct. It is powered by the Rust [`open-quickshare`](https://github.com/ignotusbucius/open-quickshare) core engine (`rqs_lib` in [`core_lib/`](../core_lib/)).
 
 ## Documentation Index
 
@@ -17,7 +17,7 @@
 quickshare-cli/
 ├── Cargo.toml                        # Workspace root (`core_lib`, `cli`; release LTO=true, opt-level=3)
 ├── cli/
-│   ├── Cargo.toml                    # `quickshare` v1.0.0 binary crate
+│   ├── Cargo.toml                    # `quickshare` v1.1.0 binary crate
 │   └── src/
 │       ├── main.rs                   # `clap` CLI, interactive TUI state machine, env isolation, stdout progress
 │       ├── tui.rs                    # `crossterm` raw-mode alternate-screen TUI (menus, file manager, device picker)

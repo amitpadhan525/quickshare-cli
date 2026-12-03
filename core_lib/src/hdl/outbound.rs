@@ -1535,7 +1535,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + WifiUpgradable> OutboundRequest<S> {
             {
                 Ok(Ok(s)) => break s,
                 _ if tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    tokio::time::sleep(Duration::from_millis(350)).await;
                 }
                 _ => {
                     warn!("BWU(send): couldn't reach {gw}:{port} on '{ssid}'; staying on BLE");

@@ -265,11 +265,11 @@ impl OutboundRunner {
             async move {
                 // Wait briefly for any just-cancelled discovery session to finish stopping
                 // on BlueZ before opening an L2CAP CoC or GATT connection.
-                for _ in 0..25 {
+                for _ in 0..50 {
                     if !adapter.is_discovering().await.unwrap_or(false) {
                         break;
                     }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    tokio::time::sleep(Duration::from_millis(30)).await;
                 }
             }
         };
@@ -324,11 +324,11 @@ impl OutboundRunner {
                     // Give BlueZ time to wind the previous discovery/dial down --
                     // starting a new scan immediately fails with "operation
                     // already in progress".
-                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    tokio::time::sleep(Duration::from_millis(350)).await;
                 }
                 let targets = match scan_once_skipping(
                     &adapter,
-                    Duration::from_secs(20),
+                    Duration::from_secs(8),
                     Some(&si.name),
                     &tried,
                 )

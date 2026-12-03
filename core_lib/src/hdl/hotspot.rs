@@ -127,11 +127,13 @@ pub async fn join_wifi(ssid: &str, password: &str) -> Result<JoinGuard, anyhow::
     let advert_pause = crate::hdl::BleAdvertPauseGuard::new();
     let _ = nmcli(&["connection", "delete", JOIN_CON_NAME]).await;
 
-    // The group's beacon can take a moment to appear; retry the join.
+    // Try connecting directly first; rescan before retries if the beacon lagged.
     let mut last_err = None;
     for attempt in 1..=5u8 {
-        let _ = nmcli(&["device", "wifi", "rescan"]).await;
-        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        if attempt > 1 {
+            let _ = nmcli(&["device", "wifi", "rescan"]).await;
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        }
         let mut args = vec![
             "device",
             "wifi",

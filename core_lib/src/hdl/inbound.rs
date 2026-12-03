@@ -292,8 +292,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> InboundRequest<S> {
             info!("BWU: one quick WIFI_LAN check in 1s, then hotspot");
         } else {
             self.bwu_try_hotspot = true;
-            self.bwu_retry_at = Some(tokio::time::Instant::now() + Duration::from_secs(1));
-            info!("BWU: falling back to the hotspot path in 1s");
+            self.bwu_retry_at = Some(tokio::time::Instant::now());
+            info!("BWU: falling back to the hotspot path");
         }
     }
 

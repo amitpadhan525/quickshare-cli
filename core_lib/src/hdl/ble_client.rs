@@ -61,11 +61,11 @@ const CMD_RESPONSE_ADVERTISEMENT: u8 = 21;
 const RECV_MTU: u16 = 4096;
 /// Hard cap on the CoC connect itself (Stage 0 measured ~0.5s; a phone that
 /// wandered out of range should fail fast, not hang the send).
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How much longer a scan keeps hoping for a live advert once a cached
 /// candidate is already in hand -- the cache entry is usually still valid,
 /// so waiting out the whole window before trying it just burns seconds.
-const GHOST_WAIT: Duration = Duration::from_secs(6);
+const GHOST_WAIT: Duration = Duration::from_secs(2);
 /// How long to wait for the phone's `DataConnectionReady` after we ask.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -217,7 +217,7 @@ async fn resolve_header_l2cap(
         .bind(SocketAddr::new(local, AddressType::LePublic, 0))
         .ok()?;
     let mut stream = tokio::time::timeout(
-        Duration::from_millis(2500),
+        Duration::from_millis(1800),
         socket.connect(SocketAddr::new(addr, addr_type, psm)),
     )
     .await
@@ -247,7 +247,7 @@ async fn resolve_header_l2cap(
     }
     let mut leftover = Vec::new();
     let resp = tokio::time::timeout(
-        Duration::from_millis(2500),
+        Duration::from_millis(1800),
         read_frame(&mut stream, &mut leftover),
     )
     .await
@@ -268,7 +268,7 @@ async fn resolve_header_l2cap(
 
 async fn resolve_header_gatt(adapter: &Adapter, addr: Address) -> Option<ReceiverAdvert> {
     let dev = adapter.device(addr).ok()?;
-    if tokio::time::timeout(Duration::from_millis(2500), dev.connect())
+    if tokio::time::timeout(Duration::from_millis(1800), dev.connect())
         .await
         .ok()?
         .is_err()
@@ -278,7 +278,7 @@ async fn resolve_header_gatt(adapter: &Adapter, addr: Address) -> Option<Receive
     let res = async {
         let svc_uuid = Uuid::from_u16(QS_SERVICE_UUID);
         let slot0_uuid: Uuid = QS_ADV_SLOT0_UUID.parse().ok()?;
-        let services = tokio::time::timeout(Duration::from_millis(2500), dev.services())
+        let services = tokio::time::timeout(Duration::from_millis(1800), dev.services())
             .await
             .ok()?
             .ok()?;
@@ -436,7 +436,7 @@ pub async fn scan_once_skipping(
             if live && !skip_addrs.contains(&addr) {
                 pending_headers.insert(addr, (addr_type, hdr, true));
                 // Stop scanning soon so we can resolve the header with discovery off.
-                wake = wake.min(Instant::now() + Duration::from_secs(2));
+                wake = wake.min(Instant::now() + Duration::from_millis(400));
             } else {
                 pending_headers.entry(addr).or_insert((addr_type, hdr, false));
                 wake = wake.min(Instant::now() + GHOST_WAIT);
@@ -557,6 +557,73 @@ pub async fn scan_once_skipping(
     Ok(targets.into_values().collect())
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn inspect_scan_addr(
+    adapter: &Adapter,
+    addr: Address,
+    uuid: &Uuid,
+    sender: &Sender<EndpointInfo>,
+    header_cache: &HashMap<(Address, [u8; 4]), ReceiverAdvert>,
+    emitted: &mut HashMap<Address, BleTarget>,
+    deferred_cached: &mut HashMap<Address, BleTarget>,
+    pending_headers: &mut HashMap<Address, (AddressType, ReceiverHeader, bool)>,
+    deadline: &mut Instant,
+    log_new: bool,
+) {
+    if emitted.contains_key(&addr) {
+        return;
+    }
+    let Some((addr_type, live, bytes)) = read_qs_service_data(adapter, addr, uuid).await else {
+        return;
+    };
+
+    let advert = if let Some(adv) = decode_receiver_advert(&bytes) {
+        adv
+    } else if let Some(hdr) = decode_receiver_header(&bytes) {
+        if let Some(cached) = header_cache.get(&(addr, hdr.hash)) {
+            cached.clone()
+        } else {
+            if log_new {
+                debug!(
+                    "{INNER_NAME}: scan saw 0xFEF3 header addr={addr} psm={:?} live={live}",
+                    hdr.psm
+                );
+            }
+            if live {
+                pending_headers.insert(addr, (addr_type, hdr, true));
+                // Give nearby neighbors a brief moment before stopping discovery to probe.
+                *deadline = (*deadline).min(Instant::now() + Duration::from_millis(500));
+            } else {
+                pending_headers.entry(addr).or_insert((addr_type, hdr, false));
+            }
+            return;
+        }
+    } else {
+        return;
+    };
+
+    if !advert.visible {
+        if log_new {
+            debug!(
+                "{INNER_NAME}: skipping non-visible receiver addr={addr} name={:?}",
+                advert.name
+            );
+        }
+        return;
+    }
+    if let Some(t) = advert.into_target(addr, addr_type) {
+        if live {
+            debug!(
+                "{INNER_NAME}: discovered live receiver {} psm={:?} name={:?}",
+                addr, t.psm, t.rdi.name
+            );
+            emit_ble_endpoint(sender, emitted, t);
+        } else {
+            deferred_cached.insert(addr, t);
+        }
+    }
+}
+
 /// Streams visible receivers seen during `window` (and exits immediately if
 /// `ctk` is cancelled so dialing never races an active BlueZ discovery).
 async fn scan_window(
@@ -587,66 +654,69 @@ async fn scan_window(
     // PropertiesChanged without a new DeviceAdded event.
     let seen_addrs: Vec<Address> = adapter.device_addresses().await.unwrap_or_default();
     let mut seed_idx = 0usize;
+    let mut repoll = tokio::time::interval_at(
+        Instant::now() + Duration::from_millis(600),
+        Duration::from_millis(600),
+    );
+    repoll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
-        let addr = if seed_idx < seen_addrs.len() {
-            let a = seen_addrs[seed_idx];
+        if seed_idx < seen_addrs.len() {
+            let addr = seen_addrs[seed_idx];
             seed_idx += 1;
-            a
-        } else {
-            let ev = tokio::select! {
-                _ = ctk.cancelled() => return Ok(()),
-                _ = tokio::time::sleep_until(deadline) => break,
-                ev = events.next() => match ev { Some(e) => e, None => break },
-            };
-            let AdapterEvent::DeviceAdded(addr) = ev else {
-                continue;
-            };
-            addr
-        };
-        let Some((addr_type, live, bytes)) = read_qs_service_data(adapter, addr, &uuid).await else {
-            continue;
-        };
-
-        let advert = if let Some(adv) = decode_receiver_advert(&bytes) {
-            adv
-        } else if let Some(hdr) = decode_receiver_header(&bytes) {
-            if let Some(cached) = header_cache.get(&(addr, hdr.hash)) {
-                cached.clone()
-            } else {
-                debug!(
-                    "{INNER_NAME}: scan saw 0xFEF3 header addr={addr} psm={:?} live={live}",
-                    hdr.psm
-                );
-                if live {
-                    pending_headers.insert(addr, (addr_type, hdr, true));
-                    // Give other nearby phones enough airtime before probing.
-                    deadline = deadline.min(Instant::now() + Duration::from_millis(1800));
-                } else {
-                    pending_headers.entry(addr).or_insert((addr_type, hdr, false));
-                }
-                continue;
-            }
-        } else {
-            continue;
-        };
-
-        if !advert.visible {
-            debug!(
-                "{INNER_NAME}: skipping non-visible receiver addr={addr} name={:?}",
-                advert.name
-            );
+            inspect_scan_addr(
+                adapter,
+                addr,
+                &uuid,
+                sender,
+                header_cache,
+                &mut emitted,
+                &mut deferred_cached,
+                &mut pending_headers,
+                &mut deadline,
+                true,
+            )
+            .await;
             continue;
         }
-        if let Some(t) = advert.into_target(addr, addr_type) {
-            if live {
-                debug!(
-                    "{INNER_NAME}: discovered live receiver {} psm={:?} name={:?}",
-                    addr, t.psm, t.rdi.name
-                );
-                emit_ble_endpoint(sender, &mut emitted, t);
-            } else {
-                deferred_cached.insert(addr, t);
+        tokio::select! {
+            _ = ctk.cancelled() => return Ok(()),
+            _ = tokio::time::sleep_until(deadline) => break,
+            _ = repoll.tick() => {
+                for addr in adapter.device_addresses().await.unwrap_or_default() {
+                    inspect_scan_addr(
+                        adapter,
+                        addr,
+                        &uuid,
+                        sender,
+                        header_cache,
+                        &mut emitted,
+                        &mut deferred_cached,
+                        &mut pending_headers,
+                        &mut deadline,
+                        false,
+                    )
+                    .await;
+                }
+            }
+            ev = events.next() => match ev {
+                Some(AdapterEvent::DeviceAdded(addr)) => {
+                    inspect_scan_addr(
+                        adapter,
+                        addr,
+                        &uuid,
+                        sender,
+                        header_cache,
+                        &mut emitted,
+                        &mut deferred_cached,
+                        &mut pending_headers,
+                        &mut deadline,
+                        true,
+                    )
+                    .await;
+                }
+                Some(_) => continue,
+                None => break,
             }
         }
     }
@@ -654,42 +724,19 @@ async fn scan_window(
     // Re-poll BlueZ's known device list once at window end to catch any device
     // whose ServiceData/RSSI updated via PropertiesChanged without DeviceAdded.
     for addr in adapter.device_addresses().await.unwrap_or_default() {
-        if emitted.contains_key(&addr) {
-            continue;
-        }
-        let Some((addr_type, live, bytes)) = read_qs_service_data(adapter, addr, &uuid).await else {
-            continue;
-        };
-        let advert = if let Some(adv) = decode_receiver_advert(&bytes) {
-            adv
-        } else if let Some(hdr) = decode_receiver_header(&bytes) {
-            if let Some(cached) = header_cache.get(&(addr, hdr.hash)) {
-                cached.clone()
-            } else {
-                if live {
-                    pending_headers.insert(addr, (addr_type, hdr, true));
-                } else {
-                    pending_headers.entry(addr).or_insert((addr_type, hdr, false));
-                }
-                continue;
-            }
-        } else {
-            continue;
-        };
-        if !advert.visible {
-            continue;
-        }
-        if let Some(t) = advert.into_target(addr, addr_type) {
-            if live {
-                debug!(
-                    "{INNER_NAME}: discovered updated live receiver {} psm={:?} name={:?}",
-                    addr, t.psm, t.rdi.name
-                );
-                emit_ble_endpoint(sender, &mut emitted, t);
-            } else {
-                deferred_cached.insert(addr, t);
-            }
-        }
+        inspect_scan_addr(
+            adapter,
+            addr,
+            &uuid,
+            sender,
+            header_cache,
+            &mut emitted,
+            &mut deferred_cached,
+            &mut pending_headers,
+            &mut deadline,
+            false,
+        )
+        .await;
     }
 
     // Stop discovery before probing any 15/17B header devices over L2CAP/GATT.
@@ -750,8 +797,8 @@ async fn scan_window(
     Ok(())
 }
 
-const DISCOVERY_WINDOW: Duration = Duration::from_secs(3);
-const DISCOVERY_PAUSE: Duration = Duration::from_secs(1);
+const DISCOVERY_WINDOW: Duration = Duration::from_secs(2);
+const DISCOVERY_PAUSE: Duration = Duration::from_millis(200);
 
 /// Long-running discovery of phones on their Quick Share receive screen, for
 /// the *send* side. Duty-cycles a short scan (so the 0xFE2C "nudge" advert the
@@ -832,7 +879,7 @@ pub async fn dial_with_attempts(
                     "{INNER_NAME}: GATT Weave dial to {} failed ({e}); falling back to L2CAP PSM {:?}",
                     target.addr, target.psm
                 );
-                tokio::time::sleep(Duration::from_millis(300)).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
     }
@@ -1110,7 +1157,7 @@ async fn dial_gatt_weave_inner(
         if Instant::now() >= resolve_deadline {
             anyhow::bail!("GATT service discovery on {} timed out", target.addr);
         }
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
     }
 
     let services = tokio::time::timeout(HANDSHAKE_TIMEOUT, dev.services())
