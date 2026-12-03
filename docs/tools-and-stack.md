@@ -8,7 +8,7 @@ This reference documents every compiler tool, Rust dependency, Protobuf schema, 
 
 - **Rust Toolchain:** Stable `rustc` / `cargo`, Edition **`2024`** ([`cli/Cargo.toml`](../cli/Cargo.toml), [`core_lib/Cargo.toml`](../core_lib/Cargo.toml)).
 - **Workspace Profile ([`Cargo.toml`](../Cargo.toml)):**
-  - Members: `core_lib` (`rqs_lib` `0.11.5`) and `cli` (`quickshare` `0.3.0`)
+  - Members: `core_lib` (`rqs_lib` `0.11.5`) and `cli` (`quickshare` `1.0.0`)
   - Release optimization: `lto = true`, `opt-level = 3`, `codegen-units = 1`
 - **Protobuf Codegen ([`core_lib/build.rs`](../core_lib/build.rs)):**
   - Requires system **`protoc`** (`protobuf-compiler` on Debian/Ubuntu, `protobuf` on Arch) and **`pkg-config`** + D-Bus headers (`libdbus-1-dev` on Debian/Ubuntu, `dbus` on Arch).

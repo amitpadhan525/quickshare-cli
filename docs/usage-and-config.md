@@ -59,7 +59,7 @@ quickshare receive [OPTIONS]
 | `--visibility <MODE>` | `visible` | Initial visibility: `visible`, `invisible`, or `temporarily` |
 | `--no-l2cap` | `false` | Sets `PACKET_BLE_L2CAP=off` (forces GATT Weave instead of L2CAP CoC) |
 | `--no-ble-listener` | `false` | Sets `PACKET_BLE_LISTENER=off` (stops `0xFE2C` wakeup scanning during receive) |
-| `--advert-mode <MODE>` | `dual` | Receiver `0xFEF3` advert mode: `dual`, `header`, or `full` |
+| `--advert-mode <MODE>` | `header` | Receiver `0xFEF3` advert mode: `header`, `dual`, or `full` |
 
 ### `quickshare discover` (aliases: `scan`, `ls`)
 ```bash

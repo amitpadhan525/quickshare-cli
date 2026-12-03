@@ -39,14 +39,14 @@ jobs:
           desktop-file-validate packaging/quickshare-cli.desktop
           bash -n packaging/deb/build-deb.sh packaging/rpm/build-rpm.sh packaging/arch/build-arch.sh packaging/appimage/build-appimage.sh packaging/apt/build-apt-repo.sh packaging/aur/render.sh
           TMP_AUR="$(mktemp -d)"
-          bash packaging/aur/render.sh 0.3.0 deadbeef "$TMP_AUR"
+          bash packaging/aur/render.sh 1.0.0 deadbeef "$TMP_AUR"
           rm -rf "$TMP_AUR"
           mkdir -p dist
-          bash packaging/deb/build-deb.sh 0.3.0 amd64 target/release/quickshare dist/quickshare-cli_0.3.0_amd64.deb
-          dpkg-deb -I dist/quickshare-cli_0.3.0_amd64.deb
-          dpkg-deb -c dist/quickshare-cli_0.3.0_amd64.deb
-          bash packaging/rpm/build-rpm.sh 0.3.0 x86_64 target/release/quickshare dist/quickshare-cli-0.3.0-1.x86_64.rpm
-          rpm -qip dist/quickshare-cli-0.3.0-1.x86_64.rpm
+          bash packaging/deb/build-deb.sh 1.0.0 amd64 target/release/quickshare dist/quickshare-cli_1.0.0_amd64.deb
+          dpkg-deb -I dist/quickshare-cli_1.0.0_amd64.deb
+          dpkg-deb -c dist/quickshare-cli_1.0.0_amd64.deb
+          bash packaging/rpm/build-rpm.sh 1.0.0 x86_64 target/release/quickshare dist/quickshare-cli-1.0.0-1.x86_64.rpm
+          rpm -qip dist/quickshare-cli-1.0.0-1.x86_64.rpm
 
   linux-arm64:
     runs-on: ubuntu-24.04-arm
