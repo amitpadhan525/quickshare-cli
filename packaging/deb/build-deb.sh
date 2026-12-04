@@ -42,8 +42,8 @@ Section: net
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: amitpadhan525 <amitpadhan525@gmail.com>
-Depends: libc6, libdbus-1-3, bluez, network-manager, iw, hostapd, dnsmasq, polkit, python3
-Recommends: dnsmasq
+Depends: libc6, libdbus-1-3, bluez, network-manager, python3
+Recommends: iw, hostapd, dnsmasq, policykit-1
 Installed-Size: ${INSTALLED_KB}
 Homepage: https://github.com/amitpadhan525/quickshare-cli
 Description: Cross-platform Quick Share CLI for Linux
