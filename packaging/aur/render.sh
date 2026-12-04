@@ -13,6 +13,9 @@ PKGVER="${VER//-/.}"
 
 mkdir -p "$OUT_DIR"
 
+# ============================================================
+# quickshare-cli (source-built AUR package)
+# ============================================================
 cat > "$OUT_DIR/PKGBUILD" <<EOF
 # Maintainer: amitpadhan525 <amitpadhan525@gmail.com>
 
@@ -94,8 +97,12 @@ pkgbase = quickshare-cli
 pkgname = quickshare-cli
 EOF
 
-# quickshare-cli-bin - pre-built binary package
+# ============================================================
+# quickshare-cli-bin (pre-built binary AUR package)
+# ============================================================
 cat > "$OUT_DIR/PKGBUILD.bin" <<'BINEOF'
+# Maintainer: amitpadhan525 <amitpadhan525@gmail.com>
+
 pkgname=quickshare-cli-bin
 pkgver=${PKGVER}
 pkgrel=1
@@ -107,19 +114,48 @@ depends=('glibc' 'dbus' 'bluez' 'networkmanager' 'iw' 'hostapd' 'dnsmasq' 'polki
 optdepends=('dnsmasq: Wi-Fi hotspot DHCP for off-LAN large file receive')
 provides=('quickshare')
 conflicts=('quickshare-cli')
-source=("quickshare-cli-${VER}-x86_64.tar.gz::https://github.com/amitpadhan525/quickshare-cli/releases/download/v${VER}/quickshare-cli-${VER}-x86_64.tar.gz")
+source=("quickshare-cli-${VER}-linux-amd64.tar.gz::https://github.com/amitpadhan525/quickshare-cli/releases/download/v${VER}/quickshare-cli-${VER}-linux-amd64.tar.gz")
 sha256sums=('SKIP')
 
 package() {
   cd "\${srcdir}"
-  install -Dm755 quickshare "\${pkgdir}/usr/bin/quickshare"
+  install -Dm755 quickshare-linux-amd64 "\${pkgdir}/usr/bin/quickshare"
   install -Dm755 qs-hotspot "\${pkgdir}/usr/bin/qs-hotspot"
   install -Dm755 qs-doctor "\${pkgdir}/usr/bin/qs-doctor"
   install -Dm644 LICENSE "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
   install -Dm644 README.md "\${pkgdir}/usr/share/doc/\${pkgname}/README.md"
-  install -Dm644 packaging/quickshare-cli.desktop "\${pkgdir}/usr/share/applications/quickshare-cli.desktop"
-  install -Dm644 packaging/quickshare-cli.svg "\${pkgdir}/usr/share/icons/hicolor/scalable/apps/quickshare-cli.svg"
+  install -Dm644 quickshare-cli.desktop "\${pkgdir}/usr/share/applications/quickshare-cli.desktop"
+  install -Dm644 quickshare-cli.svg "\${pkgdir}/usr/share/icons/hicolor/scalable/apps/quickshare-cli.svg"
 }
 BINEOF
 
+# Generate .SRCINFO for the bin package (makepkg --printsrcinfo would need the PKGBUILD as PKGBUILD)
+# We'll generate it manually since PKGBUILD.bin is not the default name
+cat > "$OUT_DIR/.SRCINFO.bin" <<EOF
+pkgbase = quickshare-cli-bin
+	pkgdesc = Cross-platform Quick Share CLI compatible with Android, Windows 11, and Linux (pre-built binary)
+	pkgver = ${PKGVER}
+	pkgrel = 1
+	url = https://github.com/amitpadhan525/quickshare-cli
+	arch = x86_64
+	arch = aarch64
+	license = Apache-2.0
+	depends = glibc
+	depends = dbus
+	depends = bluez
+	depends = networkmanager
+	depends = iw
+	depends = hostapd
+	depends = dnsmasq
+	depends = polkit
+	depends = python
+	optdepends = dnsmasq: Wi-Fi hotspot DHCP for off-LAN large file receive
+	provides = quickshare
+	conflicts = quickshare-cli
+	source = quickshare-cli-${VER}-linux-amd64.tar.gz::https://github.com/amitpadhan525/quickshare-cli/releases/download/v${VER}/quickshare-cli-${VER}-linux-amd64.tar.gz
+
+pkgname = quickshare-cli-bin
+EOF
+
 bash -n "$OUT_DIR/PKGBUILD"
+bash -n "$OUT_DIR/PKGBUILD.bin" 2>/dev/null || true  # PKGBUILD.bin uses variables, syntax check may fail

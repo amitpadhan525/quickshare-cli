@@ -150,6 +150,18 @@ jobs:
           tar -C dist -czf "dist/quickshare-cli-${VER}-linux-amd64.tar.gz" quickshare-linux-amd64
           tar -C dist -czf "dist/quickshare-cli-${VER}-linux-arm64.tar.gz" quickshare-linux-arm64
 
+          # Create package tarball for quickshare-cli-bin AUR package
+          mkdir -p dist/pkg-bin
+          cp dist/quickshare-linux-amd64 dist/pkg-bin/quickshare-linux-amd64
+          cp packaging/qs-hotspot.sh dist/pkg-bin/qs-hotspot 2>/dev/null || cp scripts/qs-hotspot.sh dist/pkg-bin/qs-hotspot
+          cp packaging/qs-doctor.sh dist/pkg-bin/qs-doctor 2>/dev/null || cp scripts/qs-doctor.sh dist/pkg-bin/qs-doctor
+          cp LICENSE dist/pkg-bin/LICENSE
+          cp README.md dist/pkg-bin/README.md
+          cp packaging/quickshare-cli.desktop dist/pkg-bin/quickshare-cli.desktop
+          cp packaging/quickshare-cli.svg dist/pkg-bin/quickshare-cli.svg
+          tar -C dist/pkg-bin -czf "dist/quickshare-cli-${VER}-linux-amd64-pkg.tar.gz" \
+            quickshare-linux-amd64 qs-hotspot qs-doctor LICENSE README.md quickshare-cli.desktop quickshare-cli.svg
+
       - name: Build Debian/Ubuntu .deb packages
         run: |
           VER="${{ needs.meta.outputs.version }}"
@@ -218,6 +230,7 @@ jobs:
             dist/quickshare-linux-amd64
             dist/quickshare-linux-arm64
             dist/quickshare-cli-*.tar.gz
+            dist/quickshare-cli-*-linux-amd64-pkg.tar.gz
             dist/quickshare-cli_*.deb
             dist/quickshare-cli-*.rpm
             dist/quickshare-cli-*.pkg.tar.zst
@@ -350,4 +363,113 @@ jobs:
             exit 0
           fi
           git commit -m "Update to ${VER}-1"
+          git push origin master
+
+  aur-bin:
+    needs: [meta, release]
+    if: needs.meta.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download package tarball
+        run: |
+          mkdir -p /tmp/pkg-bin
+          curl -fsSL --retry 5 --retry-delay 3 \
+            "https://github.com/${{ github.repository }}/releases/download/${{ needs.meta.outputs.tag }}/quickshare-cli-${{ needs.meta.outputs.version }}-linux-amd64-pkg.tar.gz" \
+            -o /tmp/pkg-bin/quickshare-cli-${{ needs.meta.outputs.version }}-linux-amd64-pkg.tar.gz
+
+      - name: Publish AUR bin package
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          VER: ${{ needs.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$AUR_SSH_PRIVATE_KEY" ]]; then
+            echo "AUR_SSH_PRIVATE_KEY secret is not configured; skipping AUR bin publish."
+            exit 0
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          ssh-keyscan -H aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/aur -o IdentitiesOnly=yes"
+          git clone ssh://aur@aur.archlinux.org/quickshare-cli-bin.git /tmp/aur-bin-repo
+
+          cd /tmp/aur-bin-repo
+          git checkout -B master
+          git config user.name "amitpadhan525"
+          git config user.email "amitpadhan525@gmail.com"
+
+          # Copy package tarball into the repo
+          cp /tmp/pkg-bin/quickshare-cli-${VER}-linux-amd64-pkg.tar.gz .
+
+          # Generate PKGBUILD from PKGBUILD.bin template
+          PKGVER="${VER//-/.}"
+          cat > PKGBUILD <<EOF
+# Maintainer: amitpadhan525 <amitpadhan525@gmail.com>
+
+pkgname=quickshare-cli-bin
+pkgver=${PKGVER}
+pkgrel=1
+pkgdesc="Cross-platform Quick Share CLI compatible with Android, Windows 11, and Linux (pre-built binary)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/amitpadhan525/quickshare-cli"
+license=('Apache-2.0')
+depends=('glibc' 'dbus' 'bluez' 'networkmanager' 'iw' 'hostapd' 'dnsmasq' 'polkit' 'python')
+optdepends=('dnsmasq: Wi-Fi hotspot DHCP for off-LAN large file receive')
+provides=('quickshare')
+conflicts=('quickshare-cli')
+source=("quickshare-cli-${VER}-linux-amd64-pkg.tar.gz")
+sha256sums=('$(sha256sum quickshare-cli-${VER}-linux-amd64-pkg.tar.gz | awk "{print \$1}")')
+
+package() {
+  cd "\${srcdir}"
+  install -Dm755 quickshare-linux-amd64 "\${pkgdir}/usr/bin/quickshare"
+  install -Dm755 qs-hotspot "\${pkgdir}/usr/bin/qs-hotspot"
+  install -Dm755 qs-doctor "\${pkgdir}/usr/bin/qs-doctor"
+  install -Dm644 LICENSE "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
+  install -Dm644 README.md "\${pkgdir}/usr/share/doc/\${pkgname}/README.md"
+  install -Dm644 quickshare-cli.desktop "\${pkgdir}/usr/share/applications/quickshare-cli.desktop"
+  install -Dm644 quickshare-cli.svg "\${pkgdir}/usr/share/icons/hicolor/scalable/apps/quickshare-cli.svg"
+}
+EOF
+
+          # Generate .SRCINFO
+          cat > .SRCINFO <<EOF
+pkgbase = quickshare-cli-bin
+	pkgdesc = Cross-platform Quick Share CLI compatible with Android, Windows 11, and Linux (pre-built binary)
+	pkgver = ${PKGVER}
+	pkgrel = 1
+	url = https://github.com/amitpadhan525/quickshare-cli
+	arch = x86_64
+	arch = aarch64
+	license = Apache-2.0
+	depends = glibc
+	depends = dbus
+	depends = bluez
+	depends = networkmanager
+	depends = iw
+	depends = hostapd
+	depends = dnsmasq
+	depends = polkit
+	depends = python
+	optdepends = dnsmasq: Wi-Fi hotspot DHCP for off-LAN large file receive
+	provides = quickshare
+	conflicts = quickshare-cli
+	source = quickshare-cli-${VER}-linux-amd64-pkg.tar.gz
+
+pkgname = quickshare-cli-bin
+EOF
+
+          git add PKGBUILD .SRCINFO quickshare-cli-${VER}-linux-amd64-pkg.tar.gz
+          if git diff --cached --quiet; then
+            echo "AUR bin package already up to date for ${VER}-1."
+            exit 0
+          fi
+          git commit -m "Update quickshare-cli-bin to ${VER}-1"
           git push origin master
