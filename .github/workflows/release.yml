@@ -172,7 +172,7 @@ jobs:
           VER="${{ needs.meta.outputs.version }}"
           PKGVER="${VER//-/.}"
           docker run --rm -v "$PWD:/work" -w /work archlinux:latest bash -euo pipefail -c "
-            pacman -Sy --noconfirm --needed base-devel zstd
+            pacman -Sy --noconfirm --needed base-devel zstd shadow
             bash packaging/arch/build-arch.sh '${VER}' x86_64 dist/quickshare-linux-amd64 'dist/quickshare-cli-${PKGVER}-1-x86_64.pkg.tar.zst'
             bash packaging/arch/build-arch.sh '${VER}' aarch64 dist/quickshare-linux-arm64 'dist/quickshare-cli-${PKGVER}-1-aarch64.pkg.tar.zst'
           "
