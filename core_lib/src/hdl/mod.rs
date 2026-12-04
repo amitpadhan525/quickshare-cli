@@ -35,6 +35,10 @@ pub use ble_client::*;
 mod hotspot;
 #[cfg(all(feature = "experimental", target_os = "linux"))]
 pub use hotspot::*;
+#[cfg(all(feature = "experimental", target_os = "linux"))]
+mod hotspot_concurrent;
+#[cfg(all(feature = "experimental", target_os = "linux"))]
+pub use hotspot_concurrent::*;
 mod inbound;
 pub use inbound::*;
 pub mod info;

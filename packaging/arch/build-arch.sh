@@ -21,6 +21,8 @@ cp "$ROOT_DIR/LICENSE" "$WORK_DIR/LICENSE"
 cp "$ROOT_DIR/README.md" "$WORK_DIR/README.md"
 cp "$ROOT_DIR/packaging/quickshare-cli.desktop" "$WORK_DIR/quickshare-cli.desktop"
 cp "$ROOT_DIR/packaging/quickshare-cli.svg" "$WORK_DIR/quickshare-cli.svg"
+cp "$ROOT_DIR/scripts/qs-hotspot.sh" "$WORK_DIR/qs-hotspot"
+cp "$ROOT_DIR/scripts/qs-doctor.sh" "$WORK_DIR/qs-doctor"
 
 cat > "$WORK_DIR/PKGBUILD" <<EOF
 pkgname=quickshare-cli
@@ -30,14 +32,16 @@ pkgdesc="Cross-platform Quick Share CLI compatible with Android, Windows 11, and
 arch=('${ARCH}')
 url="https://github.com/amitpadhan525/quickshare-cli"
 license=('Apache-2.0')
-depends=('glibc' 'dbus' 'bluez' 'networkmanager')
-optdepends=('dnsmasq: Wi-Fi hotspot for off-LAN large file receive')
+depends=('glibc' 'dbus' 'bluez' 'networkmanager' 'iw' 'hostapd' 'dnsmasq' 'polkit' 'python')
+optdepends=('dnsmasq: Wi-Fi hotspot DHCP for off-LAN large file receive')
 provides=('quickshare')
 conflicts=('quickshare')
 options=('!debug' '!strip')
 
 package() {
   install -Dm755 "\${startdir}/quickshare" "\${pkgdir}/usr/bin/quickshare"
+  install -Dm755 "\${startdir}/qs-hotspot" "\${pkgdir}/usr/bin/qs-hotspot"
+  install -Dm755 "\${startdir}/qs-doctor" "\${pkgdir}/usr/bin/qs-doctor"
   install -Dm644 "\${startdir}/LICENSE" "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
   install -Dm644 "\${startdir}/README.md" "\${pkgdir}/usr/share/doc/\${pkgname}/README.md"
   install -Dm644 "\${startdir}/quickshare-cli.desktop" "\${pkgdir}/usr/share/applications/quickshare-cli.desktop"

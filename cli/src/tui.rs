@@ -465,7 +465,7 @@ pub fn prompt_text(title: &str, subtitle: &str, placeholder: &str) -> Result<Pro
         ];
         let mut btn_str = String::new();
         let mut hits = Vec::new();
-        let mut x: u16 = 1;
+        let mut x: u16 = 2; // render_screen prepends a leading space to each line
         for (i, (label, action, primary)) in specs.iter().enumerate() {
             if i > 0 {
                 btn_str.push(' ');
@@ -750,7 +750,7 @@ pub fn pick_files(start_dir: &Path) -> Result<FileManagerAction> {
         ];
         let mut toolbar = String::new();
         let mut toolbar_hits = Vec::new();
-        let mut x: u16 = 1;
+        let mut x: u16 = 2; // render_screen prepends a leading space to each line
         for (i, (label, action, primary)) in specs.iter().enumerate() {
             if i > 0 {
                 toolbar.push(' ');
@@ -1239,7 +1239,7 @@ pub fn pick_device(
         ];
         let mut toolbar = String::new();
         let mut hits = Vec::new();
-        let mut x: u16 = 1;
+        let mut x: u16 = 2; // render_screen prepends a leading space to each line
         for (i, (label, action)) in specs.iter().enumerate() {
             if i > 0 {
                 toolbar.push(' ');

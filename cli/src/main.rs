@@ -92,7 +92,7 @@ enum Command {
 
         /// Disable background BLE 0xFE2C wake-up scanning while advertising receiver
         #[arg(long)]
-        no_ble_listener: bool,
+        _no_ble_listener: bool,
 
         /// BLE receiver advertisement layout: header (default, 15/17B GATT/PSM), dual, or full
         #[arg(long, default_value = "header")]
@@ -166,6 +166,14 @@ enum Command {
 
     /// Show version information
     Version,
+
+    /// Run environment diagnostic (same checks as check.sh).
+    Doctor {
+        /// Also bring up and tear down a temporary concurrent hotspot to
+        /// verify channel match + internet stay-on (needs root/polkit).
+        #[arg(long)]
+        live: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -627,7 +635,7 @@ async fn run_receive(
     once: bool,
     visibility: VisibilityArg,
     no_l2cap: bool,
-    no_ble_listener: bool,
+    _no_ble_listener: bool,
     advert_mode: String,
     save_received_text: bool,
 ) -> Result<()> {
@@ -639,7 +647,7 @@ async fn run_receive(
         once,
         visibility,
         no_l2cap,
-        no_ble_listener,
+        _no_ble_listener,
         advert_mode,
         save_received_text,
     )
@@ -656,7 +664,7 @@ async fn run_receive_inner(
     once: bool,
     visibility: VisibilityArg,
     no_l2cap: bool,
-    no_ble_listener: bool,
+    _no_ble_listener: bool,
     advert_mode: String,
     save_received_text: bool,
 ) -> Result<Vec<String>> {
@@ -670,11 +678,10 @@ async fn run_receive_inner(
         } else {
             std::env::remove_var("PACKET_BLE_L2CAP");
         }
-        if no_ble_listener {
-            std::env::set_var("PACKET_BLE_LISTENER", "off");
-        } else {
-            std::env::remove_var("PACKET_BLE_LISTENER");
-        }
+        // During receive, disable BLE listener/scanning to avoid radio
+        // contention between scanning and the ReceiverAdvertiser (0xFEF3)
+        // advertisement on single-radio adapters.
+        std::env::set_var("PACKET_BLE_LISTENER", "off");
         if !advert_mode.eq_ignore_ascii_case("header") {
             std::env::set_var("PACKET_BLE_ADVERT", &advert_mode);
         } else {
@@ -1732,6 +1739,68 @@ async fn interactive_settings_flow(app_cfg: &mut AppConfig, cfg_path: &Path) -> 
     }
 }
 
+/// Locate the `qs-doctor.sh` helper.
+fn doctor_helper_path() -> Option<std::path::PathBuf> {
+    for name in ["qs-doctor", "qs-doctor.sh"] {
+        if let Ok(p) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&p) {
+                let cand = dir.join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().unwrap().to_path_buf();
+        for _ in 0..5 {
+            for cand in [dir.join("scripts").join("qs-doctor.sh"), dir.join("qs-doctor.sh")] {
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    None
+}
+
+/// Run the environment diagnostic (same checks as check.sh).
+fn run_doctor(live: bool) -> Result<()> {
+    let helper = match doctor_helper_path() {
+        Some(p) => p,
+        None => {
+            return Err(anyhow::anyhow!(
+                "qs-doctor.sh helper not found (install quickshare-cli or run from the repo)"
+            ));
+        }
+    };
+
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    if live {
+        args.push("--live".into());
+    }
+
+    let runner = if live { "pkexec" } else { "bash" };
+
+    let status = std::process::Command::new(runner)
+        .arg(&helper)
+        .args(&args)
+        .status()
+        .context(format!("failed to run {runner} {helper:?}"))?;
+
+    if status.success() {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!(
+            "qs-doctor.sh exited with {}",
+            status.code().map(|c| c.to_string()).unwrap_or_else(|| "signal".into())
+        ))
+    }
+}
+
 fn run_config_cmd(action: Option<ConfigAction>, cfg_override: Option<&str>) -> Result<()> {
     match action.unwrap_or(ConfigAction::Show) {
         ConfigAction::Path => {
@@ -1784,6 +1853,7 @@ async fn main() -> Result<()> {
             Command::Discover { .. } => "discover",
             Command::Send { .. } => "send",
             Command::Config { .. } => "config",
+            Command::Doctor { .. } => "doctor",
             Command::Version => "version",
         }).unwrap_or("interactive"),
         log_file_display()
@@ -1800,6 +1870,7 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Some(Command::Config { action }) => run_config_cmd(action, cli.config.as_deref()),
+        Some(Command::Doctor { live }) => run_doctor(live),
         Some(Command::Receive {
             name,
             dir,
@@ -1808,7 +1879,7 @@ async fn main() -> Result<()> {
             once,
             visibility,
             no_l2cap,
-            no_ble_listener,
+            _no_ble_listener,
             advert_mode,
         }) => {
             run_receive(
@@ -1819,7 +1890,7 @@ async fn main() -> Result<()> {
                 once,
                 visibility,
                 no_l2cap,
-                no_ble_listener,
+                _no_ble_listener,
                 advert_mode,
                 app_cfg.save_received_text,
             )

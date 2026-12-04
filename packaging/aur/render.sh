@@ -24,8 +24,8 @@ pkgdesc="Cross-platform Quick Share CLI compatible with Android, Windows 11, and
 arch=('x86_64' 'aarch64')
 url="https://github.com/amitpadhan525/quickshare-cli"
 license=('Apache-2.0')
-depends=('glibc' 'dbus' 'bluez' 'networkmanager')
-optdepends=('dnsmasq: Wi-Fi hotspot for off-LAN large file receive')
+depends=('glibc' 'dbus' 'bluez' 'networkmanager' 'iw' 'hostapd' 'dnsmasq' 'polkit' 'python')
+optdepends=('dnsmasq: Wi-Fi hotspot DHCP for off-LAN large file receive')
 makedepends=('cargo' 'protobuf' 'pkgconf')
 provides=('quickshare')
 conflicts=('quickshare')
@@ -55,6 +55,8 @@ check() {
 package() {
   cd "\${pkgname}-\${_tagver}"
   install -Dm755 target/release/quickshare "\${pkgdir}/usr/bin/quickshare"
+  install -Dm755 scripts/qs-hotspot.sh "\${pkgdir}/usr/bin/qs-hotspot"
+  install -Dm755 scripts/qs-doctor.sh "\${pkgdir}/usr/bin/qs-doctor"
   install -Dm644 LICENSE "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
   install -Dm644 README.md "\${pkgdir}/usr/share/doc/\${pkgname}/README.md"
   install -Dm644 packaging/quickshare-cli.desktop "\${pkgdir}/usr/share/applications/quickshare-cli.desktop"
@@ -78,7 +80,12 @@ pkgbase = quickshare-cli
 	depends = dbus
 	depends = bluez
 	depends = networkmanager
-	optdepends = dnsmasq: Wi-Fi hotspot for off-LAN large file receive
+	depends = iw
+	depends = hostapd
+	depends = dnsmasq
+	depends = polkit
+	depends = python
+	optdepends = dnsmasq: Wi-Fi hotspot DHCP for off-LAN large file receive
 	provides = quickshare
 	conflicts = quickshare
 	source = quickshare-cli-${VER}.tar.gz::https://github.com/amitpadhan525/quickshare-cli/archive/refs/tags/v${VER}.tar.gz
@@ -86,5 +93,33 @@ pkgbase = quickshare-cli
 
 pkgname = quickshare-cli
 EOF
+
+# quickshare-cli-bin - pre-built binary package
+cat > "$OUT_DIR/PKGBUILD.bin" <<'BINEOF'
+pkgname=quickshare-cli-bin
+pkgver=${PKGVER}
+pkgrel=1
+pkgdesc="Cross-platform Quick Share CLI compatible with Android, Windows 11, and Linux (pre-built binary)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/amitpadhan525/quickshare-cli"
+license=('Apache-2.0')
+depends=('glibc' 'dbus' 'bluez' 'networkmanager' 'iw' 'hostapd' 'dnsmasq' 'polkit' 'python')
+optdepends=('dnsmasq: Wi-Fi hotspot DHCP for off-LAN large file receive')
+provides=('quickshare')
+conflicts=('quickshare-cli')
+source=("quickshare-cli-${VER}-x86_64.tar.gz::https://github.com/amitpadhan525/quickshare-cli/releases/download/v${VER}/quickshare-cli-${VER}-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "\${srcdir}"
+  install -Dm755 quickshare "\${pkgdir}/usr/bin/quickshare"
+  install -Dm755 qs-hotspot "\${pkgdir}/usr/bin/qs-hotspot"
+  install -Dm755 qs-doctor "\${pkgdir}/usr/bin/qs-doctor"
+  install -Dm644 LICENSE "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
+  install -Dm644 README.md "\${pkgdir}/usr/share/doc/\${pkgname}/README.md"
+  install -Dm644 packaging/quickshare-cli.desktop "\${pkgdir}/usr/share/applications/quickshare-cli.desktop"
+  install -Dm644 packaging/quickshare-cli.svg "\${pkgdir}/usr/share/icons/hicolor/scalable/apps/quickshare-cli.svg"
+}
+BINEOF
 
 bash -n "$OUT_DIR/PKGBUILD"

@@ -28,6 +28,8 @@ mkdir -p \
   "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 
 install -m 0755 "$BIN_PATH" "$APPDIR/usr/bin/quickshare"
+install -m 0755 "$ROOT_DIR/scripts/qs-hotspot.sh" "$APPDIR/usr/bin/qs-hotspot"
+install -m 0755 "$ROOT_DIR/scripts/qs-doctor.sh" "$APPDIR/usr/bin/qs-doctor"
 install -m 0644 "$ROOT_DIR/packaging/quickshare-cli.desktop" "$APPDIR/quickshare-cli.desktop"
 install -m 0644 "$ROOT_DIR/packaging/quickshare-cli.svg" "$APPDIR/quickshare-cli.svg"
 install -m 0644 "$ROOT_DIR/packaging/quickshare-cli.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/quickshare-cli.svg"

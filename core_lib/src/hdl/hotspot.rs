@@ -9,6 +9,8 @@ use std::net::Ipv4Addr;
 use rand::RngExt;
 use tokio::process::Command;
 
+use crate::hdl::{ConcurrentHotspotGuard, HotspotMode};
+
 const CON_NAME: &str = "packet-qs-hotspot";
 /// Fixed listener port on the hotspot (matches the Quick Share UFW allow rule),
 /// so host firewalls don't drop incoming peer connections.
@@ -39,7 +41,13 @@ pub struct HotspotGuard {
     pub password: String,
     pub gateway: Ipv4Addr,
     pub frequency: i32,
+    /// Which mode is active; reported to the user/logs so it is always obvious
+    /// whether internet stays on (`Concurrent`) or pauses (`Exclusive`).
+    pub mode: HotspotMode,
+    /// Exclusive mode: the prior Wi-Fi connection to restore on teardown.
     prior: Option<String>,
+    /// Concurrent mode: owns the hostapd/dnsmasq + virtual AP lifetime.
+    concurrent: Option<ConcurrentHotspotGuard>,
     _advert_pause: crate::hdl::BleAdvertPauseGuard,
 }
 
@@ -50,24 +58,31 @@ impl std::fmt::Debug for HotspotGuard {
             .field("ssid", &self.ssid)
             .field("gateway", &self.gateway)
             .field("frequency", &self.frequency)
+            .field("mode", &self.mode)
             .finish_non_exhaustive()
     }
 }
 
 impl Drop for HotspotGuard {
     fn drop(&mut self) {
-        // Best-effort: `delete` also deactivates an active connection.
-        let _ = std::process::Command::new("nmcli")
-            .args(["connection", "delete", CON_NAME])
-            .output();
-        if let Some(prior) = &self.prior {
-            // Trigger reconnect without blocking the executor for 45s if prior
-            // SSID is no longer in range.
-            let _ = std::process::Command::new("nmcli")
-                .args(["--wait", "0", "connection", "up", prior])
-                .spawn();
+        match self.mode {
+            HotspotMode::Concurrent => {
+                if let Some(guard) = self.concurrent.take() {
+                    drop(guard);
+                }
+            }
+            HotspotMode::Exclusive => {
+                let _ = std::process::Command::new("nmcli")
+                    .args(["connection", "delete", CON_NAME])
+                    .output();
+                if let Some(prior) = &self.prior {
+                    let _ = std::process::Command::new("nmcli")
+                        .args(["--wait", "0", "connection", "up", prior])
+                        .spawn();
+                }
+            }
         }
-        info!("Hotspot: '{}' torn down", self.ssid);
+        info!("Hotspot: '{}' torn down (mode={})", self.ssid, self.mode);
     }
 }
 
@@ -206,8 +221,8 @@ async fn nmcli(args: &[&str]) -> Result<String, anyhow::Error> {
 }
 
 /// Brings up a WPA2 hotspot on the Wi-Fi interface and returns its live
-/// credentials. Single-channel radios are taken off their current network for
-/// the duration; NetworkManager reconnects them after teardown.
+/// credentials. Tries concurrent AP+STA mode first (internet stays on);
+/// falls back to exclusive NM mode (internet pauses) if impossible.
 pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
     if !has_dnsmasq() {
         anyhow::bail!(
@@ -221,6 +236,36 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
         .find_map(|l| l.strip_suffix(":wifi").map(str::to_owned))
         .ok_or_else(|| anyhow::anyhow!("no Wi-Fi interface"))?;
 
+    // Pause BLE receiver advertising for the duration of the hotspot so
+    // 2.4 GHz Bluetooth coexistence cannot starve Wi-Fi throughput.
+    let advert_pause = crate::hdl::BleAdvertPauseGuard::new();
+
+    // 1. Try concurrent AP+STA mode first: a dedicated virtual AP interface on
+    //    the same channel as the upstream STA, hostapd + dnsmasq, internet
+    //    stays up. Falls through to exclusive NM mode if impossible.
+    match crate::hdl::hotspot_concurrent::start_concurrent_hotspot(&ifname, HOTSPOT_TCP_PORT).await
+    {
+        Ok(cguard) => {
+            return Ok(HotspotGuard {
+                ssid: cguard.ssid.clone(),
+                password: cguard.password.clone(),
+                gateway: cguard.gateway,
+                frequency: cguard.frequency,
+                mode: HotspotMode::Concurrent,
+                prior: None,
+                concurrent: Some(cguard),
+                _advert_pause: advert_pause,
+            });
+        }
+        Err(e) => {
+            info!(
+                "Hotspot: concurrent AP+STA unavailable ({e}); falling back to exclusive mode"
+            );
+        }
+    }
+
+    // 2. Exclusive mode: `nmcli device wifi hotspot` takes over the Wi-Fi
+    //    interface; the prior connection is restored on teardown.
     // Remember the current Wi-Fi connection so it can be restored reliably on teardown.
     let suffix = format!(":{ifname}");
     let prior = nmcli(&["-t", "-f", "NAME,DEVICE", "connection", "show", "--active"])
@@ -250,14 +295,8 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
         (format!("FILE-TRANSFER-{suffix}"), password)
     };
 
-    // Pause BLE receiver advertising for the duration of the hotspot so
-    // 2.4 GHz Bluetooth coexistence cannot starve Wi-Fi throughput.
-    let advert_pause = crate::hdl::BleAdvertPauseGuard::new();
-
-    // Drop any stale instance, then bring the hotspot up. Default to 5 GHz
-    // ("a") with a bounded timeout and automatic fallback to 2.4 GHz ("bg").
-    // Set `PACKET_HOTSPOT_5GHZ=off` to skip 5 GHz, or `=on` to force trying 5 GHz
-    // even if `iw reg get` reports PASSIVE-SCAN/NO-IR.
+    // Drop any stale instance, then bring the hotspot up.
+    let _ = nmcli(&["connection", "delete", CON_NAME]).await;
     let env_5ghz = std::env::var("PACKET_HOTSPOT_5GHZ")
         .ok()
         .map(|v| v.trim().to_ascii_lowercase());
@@ -274,8 +313,6 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
     } else {
         try_5ghz
     };
-
-    let _ = nmcli(&["connection", "delete", CON_NAME]).await;
     let started = if try_5ghz {
         match tokio::time::timeout(
             std::time::Duration::from_secs(6),
@@ -364,7 +401,8 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
     }
 
     info!(
-        "Hotspot: '{ssid}' up on {ifname}, gateway {gateway}, freq {frequency} MHz{width_info} (port {HOTSPOT_TCP_PORT}/tcp)"
+        "Hotspot: '{ssid}' up on {ifname}, gateway {gateway}, freq {frequency} MHz{width_info} (port {HOTSPOT_TCP_PORT}/tcp, mode={})",
+        HotspotMode::Exclusive
     );
 
     Ok(HotspotGuard {
@@ -372,7 +410,9 @@ pub async fn start_hotspot() -> Result<HotspotGuard, anyhow::Error> {
         password,
         gateway,
         frequency,
+        mode: HotspotMode::Exclusive,
         prior,
+        concurrent: None,
         _advert_pause: advert_pause,
     })
 }

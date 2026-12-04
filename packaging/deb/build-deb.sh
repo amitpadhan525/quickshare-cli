@@ -24,6 +24,9 @@ mkdir -p \
   "$PKG_DIR/usr/share/applications" \
   "$PKG_DIR/usr/share/icons/hicolor/scalable/apps"
 
+install -m 0755 "$ROOT_DIR/scripts/qs-hotspot.sh" "$PKG_DIR/usr/bin/qs-hotspot"
+install -m 0755 "$ROOT_DIR/scripts/qs-doctor.sh" "$PKG_DIR/usr/bin/qs-doctor"
+
 install -m 0755 "$BIN_PATH" "$PKG_DIR/usr/bin/quickshare"
 install -m 0644 "$ROOT_DIR/README.md" "$PKG_DIR/usr/share/doc/quickshare-cli/README.md"
 install -m 0644 "$ROOT_DIR/LICENSE" "$PKG_DIR/usr/share/licenses/quickshare-cli/LICENSE"
@@ -39,7 +42,7 @@ Section: net
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: amitpadhan525 <amitpadhan525@gmail.com>
-Depends: libc6, libdbus-1-3, bluez, network-manager
+Depends: libc6, libdbus-1-3, bluez, network-manager, iw, hostapd, dnsmasq, polkit, python3
 Recommends: dnsmasq
 Installed-Size: ${INSTALLED_KB}
 Homepage: https://github.com/amitpadhan525/quickshare-cli
