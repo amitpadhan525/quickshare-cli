@@ -1,6 +1,6 @@
 [package]
 name = "quickshare"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2024"
 description = "Cross-platform Quick Share CLI backed by open-quickshare (rqs_lib)"
 
