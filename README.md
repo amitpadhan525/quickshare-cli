@@ -52,7 +52,11 @@ sudo apt update
 sudo apt install quickshare-cli
 
 # Optional: hotspot dependencies for off-LAN transfers (internet stays on while phone connects)
-sudo apt install iw hostapd dnsmasq policykit-1
+sudo apt install iw hostapd dnsmasq
+
+# pkexec (polkit) is needed for the helper script to start/teardown the hotspot:
+# Ubuntu: sudo apt install policykit-1
+# Debian: sudo apt install polkitd
 ```
 
 Or download and install the `.deb` directly:
